@@ -7,8 +7,10 @@
 
 #![forbid(unsafe_code)]
 
+mod audit;
 mod profiles;
 
+pub use audit::{AuditEntry, AuditRecord, GENESIS_HASH, PARAM_FIELDS, record_hash};
 pub use hrg_core::profile::ProfileUpdate;
 
 use std::ffi::OsString;
@@ -23,6 +25,9 @@ use rusqlite::{Connection, MAIN_DB};
 
 /// Таблица истории миграций `refinery`.
 const HISTORY_TABLE: &str = "refinery_schema_history";
+
+/// Текущее время в RFC 3339 (UTC, миллисекунды) для SQL.
+pub(crate) const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
 
 /// Ожидание блокировки базы другим подключением.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -39,6 +44,7 @@ pub fn migrations() -> Result<Vec<Migration>, StoreError> {
             "V2__profiles",
             include_str!("../migrations/V2__profiles.sql"),
         ),
+        ("V3__audit", include_str!("../migrations/V3__audit.sql")),
     ]
     .into_iter()
     .map(|(name, sql)| {

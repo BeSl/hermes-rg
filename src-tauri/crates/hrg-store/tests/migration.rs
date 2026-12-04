@@ -84,7 +84,7 @@ fn app_migrations_create_writable_store() {
         .map(|m| i64::from(m.version()))
         .max();
     assert_eq!(store.schema_version().expect("версия"), latest);
-    assert_eq!(latest, Some(2));
+    assert_eq!(latest, Some(3));
     store
         .writer()
         .expect("запись разрешена")

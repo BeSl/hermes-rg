@@ -32,6 +32,11 @@ use zeroize::{Zeroize, Zeroizing};
 /// Имя сервиса записей Hermes RG в хранилище ОС.
 pub const SERVICE: &str = "HermesRG";
 
+/// Виды секретов профиля. Хранилище ОС не перечисляет записи, поэтому
+/// очистка профиля ([`SecretStore::delete_profile`]) удаляет все виды из списка;
+/// новый вид секрета нужно добавить сюда.
+pub const PROFILE_SECRETS: &[&str] = &["access-token", "refresh-token", "id-token"];
+
 /// Лимит значения записи Credential Manager (`CRED_MAX_CREDENTIAL_BLOB_SIZE`).
 pub const INLINE_LIMIT: usize = 2560;
 
@@ -331,6 +336,55 @@ impl SecretStore {
         let file = self.remove_file(key);
         entry?;
         file
+    }
+
+    /// Удаляет все секреты профиля ([`PROFILE_SECRETS`]) и все его
+    /// зашифрованные файлы.
+    ///
+    /// Удаление продолжается после ошибки отдельной записи; возвращается
+    /// первая ошибка.
+    ///
+    /// # Errors
+    ///
+    /// [`SecretError::InvalidKey`] при недопустимом ID профиля;
+    /// [`SecretError::Unavailable`], если хранилище ОС недоступно;
+    /// [`SecretError::Storage`] при прочих ошибках.
+    pub fn delete_profile(&self, profile: &str) -> Result<(), SecretError> {
+        let mut first_error = None;
+        for name in PROFILE_SECRETS {
+            if let Err(error) = SecretKey::new(profile, name).and_then(|key| self.delete(&key)) {
+                first_error.get_or_insert(error);
+            }
+        }
+        if let Err(error) = self.remove_profile_files(profile) {
+            first_error.get_or_insert(error);
+        }
+        first_error.map_or(Ok(()), Err)
+    }
+
+    /// Файлы `<профиль>.<вид>.hrgsecret`, в том числе видов вне списка.
+    fn remove_profile_files(&self, profile: &str) -> Result<(), SecretError> {
+        let entries = match fs::read_dir(&self.dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => {
+                return Err(SecretError::Storage(format!(
+                    "не прочитан каталог секретов: {error}"
+                )));
+            }
+        };
+        let prefix = format!("{profile}.");
+        let suffix = format!(".{FILE_EXTENSION}");
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            if name.starts_with(&prefix) && name.ends_with(&suffix) {
+                fs::remove_file(entry.path()).map_err(|error| {
+                    SecretError::Storage(format!("не удалён зашифрованный файл: {error}"))
+                })?;
+            }
+        }
+        Ok(())
     }
 
     fn file_path(&self, key: &SecretKey) -> PathBuf {

@@ -3,6 +3,8 @@
 //! Доменная логика живёт в крейтах `crates/hrg-*`; здесь только тонкий слой
 //! команд, которые UI вызывает через сгенерированные привязки `src/bindings.ts`.
 
+pub mod profiles;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -11,6 +13,7 @@ use hrg_core::profile::{Profile, ProfileDraft, ProfileError, ProfileUpdate};
 use hrg_core::{AppInfo, ErrorCode};
 use hrg_plugins::protocol::{self, ProtocolConfig};
 use hrg_plugins::{Broker, BrokerError, Registry};
+use hrg_secrets::{SecretStore, SessionSecrets};
 use hrg_store::Store;
 use serde_json::Value;
 use specta_typescript::Typescript;
@@ -53,6 +56,39 @@ fn plugin_call(
 
 /// Файл базы данных в каталоге данных приложения (design.md D7).
 const DATABASE_FILE: &str = "hermes-rg.db";
+
+/// Каталог зашифрованных файлов секретов в каталоге данных приложения.
+const SECRETS_DIR: &str = "secrets";
+
+/// Хранилище секретов ОС; `Err` — причина, по которой оно недоступно.
+#[derive(Debug)]
+pub struct AppSecrets(Result<SecretStore, String>);
+
+impl AppSecrets {
+    /// Хранилище из результата открытия.
+    #[must_use]
+    pub const fn new(secrets: Result<SecretStore, String>) -> Self {
+        Self(secrets)
+    }
+
+    fn get(&self) -> Result<&SecretStore, &str> {
+        self.0.as_ref().map_err(String::as_str)
+    }
+}
+
+#[cfg(windows)]
+fn open_secrets(dir: &Path) -> Result<SecretStore, String> {
+    let keys = hrg_secrets::KeyringStore::windows().map_err(|e| e.to_string())?;
+    Ok(SecretStore::new(
+        std::sync::Arc::new(keys),
+        dir.join(SECRETS_DIR),
+    ))
+}
+
+#[cfg(not(windows))]
+fn open_secrets(_dir: &Path) -> Result<SecretStore, String> {
+    Err("хранилище секретов поддерживается только в Windows".to_owned())
+}
 
 /// Локальное хранилище приложения.
 ///
@@ -114,12 +150,17 @@ fn profile_update(
     store.with(|s| s.update_profile(&id, &draft))
 }
 
-/// Удаляет профиль шлюза. UI вызывает команду после подтверждения оператора;
-/// удаление секретов и запись аудита — задача 4.2.
+/// Удаляет профиль шлюза вместе с его секретами и пишет событие в аудит.
+/// UI вызывает команду после подтверждения оператора.
 #[tauri::command]
 #[specta::specta]
-fn profile_delete(store: State<'_, AppStore>, id: String) -> Result<Profile, ProfileError> {
-    store.with(|s| s.delete_profile(&id))
+fn profile_delete(
+    store: State<'_, AppStore>,
+    secrets: State<'_, AppSecrets>,
+    session: State<'_, SessionSecrets>,
+    id: String,
+) -> Result<Profile, ProfileError> {
+    store.with(|s| profiles::delete_profile(s, secrets.get(), &session, &id))
 }
 
 /// ID активного профиля.
@@ -253,15 +294,25 @@ pub fn run() {
         .setup(move |app| {
             builder.mount_events(app);
             let host = PluginHost::new(app)?;
-            let store = app
+            let data_dir = app
                 .path()
                 .app_local_data_dir()
                 .map_err(|e| e.to_string())
                 .and_then(|dir| {
                     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-                    Store::open(dir.join(DATABASE_FILE)).map_err(|e| e.to_string())
+                    Ok(dir)
                 });
+            let store = data_dir
+                .as_ref()
+                .map_err(Clone::clone)
+                .and_then(|dir| Store::open(dir.join(DATABASE_FILE)).map_err(|e| e.to_string()));
+            let secrets = data_dir
+                .as_ref()
+                .map_err(Clone::clone)
+                .and_then(|dir| open_secrets(dir));
             app.manage(AppStore::new(store));
+            app.manage(AppSecrets::new(secrets));
+            app.manage(SessionSecrets::new());
             app.manage(host);
             Ok(())
         })

@@ -7,6 +7,7 @@
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
+pub mod audit;
 pub mod error;
 pub mod profile;
 

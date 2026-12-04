@@ -12,6 +12,8 @@ publish = false
 [workspace.dependencies]
 hrg-core = { path = "crates/hrg-core" }
 hrg-plugins = { path = "crates/hrg-plugins" }
+hrg-redact = { path = "crates/hrg-redact" }
+hrg-secrets = { path = "crates/hrg-secrets" }
 hrg-store = { path = "crates/hrg-store" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
@@ -45,12 +47,17 @@ default-run = "hermes-rg"
 name = "hermes_rg_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[dev-dependencies]
+keyring-core = "1.1.0"
+tempfile = "3.27.0"
+
 [build-dependencies]
 tauri-build = { version = "2.8.0", features = [] }
 
 [dependencies]
 hrg-core.workspace = true
 hrg-plugins.workspace = true
+hrg-secrets.workspace = true
 hrg-store.workspace = true
 serde.workspace = true
 serde_json.workspace = true

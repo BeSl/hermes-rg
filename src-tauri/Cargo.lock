@@ -1555,7 +1555,9 @@ version = "0.1.0"
 dependencies = [
  "hrg-core",
  "hrg-plugins",
+ "hrg-secrets",
  "hrg-store",
+ "keyring-core",
  "serde",
  "serde_json",
  "specta",
@@ -1563,6 +1565,7 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tauri-specta",
+ "tempfile",
 ]
 
 [[package]]
@@ -1622,9 +1625,12 @@ name = "hrg-store"
 version = "0.1.0"
 dependencies = [
  "hrg-core",
+ "hrg-redact",
  "refinery",
  "rusqlite",
+ "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "thiserror 2.0.21",
  "uuid",

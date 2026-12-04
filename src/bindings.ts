@@ -30,8 +30,8 @@ export const commands = {
 	 */
 	profileUpdate: (id: string, draft: ProfileDraft_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ProfileUpdate_Serialize>("profile_update", { id, draft }, options),
 	/**
-	 *  Удаляет профиль шлюза. UI вызывает команду после подтверждения оператора;
-	 *  удаление секретов и запись аудита — задача 4.2.
+	 *  Удаляет профиль шлюза вместе с его секретами и пишет событие в аудит.
+	 *  UI вызывает команду после подтверждения оператора.
 	 */
 	profileDelete: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<Profile_Serialize>("profile_delete", { id }, options),
 	/**  ID активного профиля. */

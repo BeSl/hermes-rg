@@ -180,6 +180,16 @@ impl ProfileError {
         }
     }
 
+    /// Ошибка с произвольным кодом (например, `SECRET_STORE_UNAVAILABLE`).
+    #[must_use]
+    pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            fields: Vec::new(),
+        }
+    }
+
     /// Профиль не найден.
     #[must_use]
     pub fn not_found(id: &str) -> Self {

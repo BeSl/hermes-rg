@@ -1,18 +1,18 @@
 //! Профили шлюзов и выбор активного профиля (spec `gateway-profiles`).
 
+use hrg_core::audit::{AuditOutcome, action};
 use hrg_core::profile::{AuthMethod, Profile, ProfileDraft, ProfileError, ProfileUpdate};
 use rusqlite::{Connection, OptionalExtension, Row, params};
+use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::{Store, StoreError};
+use crate::audit::{AuditEntry, append};
+use crate::{NOW, Store, StoreError};
 
 /// Ключ настройки с ID активного профиля.
 const ACTIVE_PROFILE_KEY: &str = "active_profile_id";
 
 const COLUMNS: &str = "id, name, url, auth_method, tags, note, created_at, updated_at";
-
-/// Текущее время в RFC 3339 (UTC, миллисекунды).
-const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
 
 impl From<StoreError> for ProfileError {
     fn from(error: StoreError) -> Self {
@@ -62,6 +62,29 @@ fn select_profile(conn: &Connection, id: &str) -> Result<Option<Profile>, Profil
     .map_err(db_error)
 }
 
+/// Параметры записи аудита о профиле: без тегов и заметки.
+fn audit_params(profile: &Profile) -> Value {
+    json!({
+        "name": profile.name,
+        "url": profile.url,
+        "authMethod": profile.auth_method.as_str(),
+    })
+}
+
+fn audit(
+    conn: &Connection,
+    act: &str,
+    profile: &Profile,
+    params: Value,
+) -> Result<(), ProfileError> {
+    append(
+        conn,
+        &AuditEntry::user(act, Some(&profile.id), AuditOutcome::Succeeded, params),
+    )
+    .map(drop)
+    .map_err(db_error)
+}
+
 fn tags_json(tags: &[String]) -> Result<String, ProfileError> {
     serde_json::to_string(tags).map_err(|e| ProfileError::storage(e.to_string()))
 }
@@ -107,7 +130,8 @@ impl Store {
         let valid = draft.validate()?;
         let tags = tags_json(&valid.tags)?;
         let id = Uuid::new_v4().to_string();
-        self.writer()?
+        let tx = self.writer()?.transaction().map_err(db_error)?;
+        let profile = tx
             .query_row(
                 &format!(
                     "INSERT INTO profiles \
@@ -125,7 +149,15 @@ impl Store {
                 ],
                 read_profile,
             )
-            .map_err(db_error)
+            .map_err(db_error)?;
+        audit(
+            &tx,
+            action::PROFILE_CREATE,
+            &profile,
+            audit_params(&profile),
+        )?;
+        tx.commit().map_err(db_error)?;
+        Ok(profile)
     }
 
     /// Изменяет поля профиля; ID не меняется.
@@ -161,17 +193,22 @@ impl Store {
                 read_profile,
             )
             .map_err(db_error)?;
+        let connection_changed =
+            before.url != profile.url || before.auth_method != profile.auth_method;
+        let mut params = audit_params(&profile);
+        params["connectionChanged"] = Value::Bool(connection_changed);
+        audit(&tx, action::PROFILE_UPDATE, &profile, params)?;
         tx.commit().map_err(db_error)?;
         Ok(ProfileUpdate {
-            connection_changed: before.url != profile.url
-                || before.auth_method != profile.auth_method,
+            connection_changed,
             profile,
         })
     }
 
-    /// Удаляет профиль и снимает его выбор как активного.
+    /// Удаляет профиль, снимает его выбор как активного и пишет в аудит
+    /// событие `profile.delete` в той же транзакции.
     ///
-    /// Секреты профиля удаляет вызывающий код (`hrg-secrets`).
+    /// Секреты профиля удаляет вызывающий код (`hrg-secrets`) до этого вызова.
     ///
     /// # Errors
     ///
@@ -192,6 +229,12 @@ impl Store {
             params![ACTIVE_PROFILE_KEY, id],
         )
         .map_err(db_error)?;
+        audit(
+            &tx,
+            action::PROFILE_DELETE,
+            &profile,
+            audit_params(&profile),
+        )?;
         tx.commit().map_err(db_error)?;
         Ok(profile)
     }
