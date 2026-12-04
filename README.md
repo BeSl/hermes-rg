@@ -7,13 +7,13 @@
 
 ## Документы
 
-| Что | Где |
-|---|---|
-| Исходный план | [docs/plan/hermes-tauri2-remote-gateway-plan.md](docs/plan/hermes-tauri2-remote-gateway-plan.md) |
-| Макеты интерфейса | [docs/design/](docs/design/) |
-| Change MVP (proposal, design, tasks) | [openspec/changes/add-gateway-desktop-mvp/](openspec/changes/add-gateway-desktop-mvp/) |
-| Спецификации по capability | [openspec/changes/add-gateway-desktop-mvp/specs/](openspec/changes/add-gateway-desktop-mvp/specs/) |
-| Архитектурные решения | [docs/adr/](docs/adr/) |
+| Что                                  | Где                                                                                                |
+| ------------------------------------ | -------------------------------------------------------------------------------------------------- |
+| Исходный план                        | [docs/plan/hermes-tauri2-remote-gateway-plan.md](docs/plan/hermes-tauri2-remote-gateway-plan.md)   |
+| Макеты интерфейса                    | [docs/design/](docs/design/)                                                                       |
+| Change MVP (proposal, design, tasks) | [openspec/changes/add-gateway-desktop-mvp/](openspec/changes/add-gateway-desktop-mvp/)             |
+| Спецификации по capability           | [openspec/changes/add-gateway-desktop-mvp/specs/](openspec/changes/add-gateway-desktop-mvp/specs/) |
+| Архитектурные решения                | [docs/adr/](docs/adr/)                                                                             |
 
 ## Работа со спецификациями
 
@@ -26,6 +26,7 @@ npx @fission-ai/openspec@2.3.0 validate add-gateway-desktop-mvp --strict
 ```
 
 Порядок работы:
+
 1. Любое изменение поведения начинается с change в `openspec/changes/<name>/`.
 2. Реализация идёт по `tasks.md`, задачи отмечаются по мере выполнения.
 3. После приёмки change архивируется, спецификации переносятся в `openspec/specs/`.
