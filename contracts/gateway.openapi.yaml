@@ -1,0 +1,795 @@
+openapi: 3.1.0
+info:
+  title: Hermes remote gateway — REST API
+  version: 1.0.0-draft
+  summary: Черновик контракта шлюза для Hermes RG (задача 2.2).
+  description: |
+    REST-часть контракта шлюза Hermes в режиме remote-gateway.
+    Поток событий (WSS) описан в `gateway.asyncapi.yaml`.
+
+    Статус: **черновик**. Контракт не согласован с командой шлюза (задача 2.3):
+    поддержка cursor/sequence, idempotency key и согласования версий — предположения
+    клиента, отмеченные `x-hrg-assumption`.
+
+    Общие правила:
+    - каждый запрос несёт `X-Request-Id` (UUID), шлюз возвращает его в ответе и в ошибке;
+    - ошибки — `application/problem+json` с машиночитаемым `code` (design.md D14);
+    - версия протокола выбирается при рукопожатии (`POST /v1/handshake`) и передаётся
+      в заголовке `Hermes-Api-Version` во всех последующих запросах.
+  license:
+    name: Proprietary
+    identifier: LicenseRef-Proprietary
+servers:
+  - url: https://{host}:{port}
+    description: Шлюз Hermes, адрес задаётся профилем.
+    variables:
+      host:
+        default: gateway.corp.local
+      port:
+        default: "443"
+security:
+  - bearer: []
+  - mtls: []
+tags:
+  - name: discovery
+    description: Возможности шлюза и согласование версии.
+  - name: auth
+    description: Проверка и завершение сессии пользователя.
+  - name: commands
+    description: Каталог и выполнение команд.
+  - name: diagnostics
+    description: Сведения для диагностического пакета.
+paths:
+  /v1/capabilities:
+    get:
+      tags: [discovery]
+      operationId: getCapabilities
+      summary: Возможности шлюза
+      description: |
+        Доступен без аутентификации: нужен до входа, чтобы выбрать метод
+        аутентификации и получить параметры IdP.
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+      responses:
+        "200":
+          description: Возможности шлюза.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Capabilities"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        default:
+          $ref: "#/components/responses/Error"
+  /v1/handshake:
+    post:
+      tags: [discovery]
+      operationId: handshake
+      summary: Согласование версии протокола
+      description: |
+        Клиент сообщает свою версию и диапазон версий gateway API. Шлюз выбирает
+        наибольшую общую версию или отвечает `409` с кодом `VERSION_INCOMPATIBLE`
+        (spec `version-compatibility`).
+      x-hrg-assumption: Согласование версий не подтверждено командой шлюза (задача 2.3).
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HandshakeRequest"
+      responses:
+        "200":
+          description: Версия согласована.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HandshakeResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          description: Нет общей версии протокола или клиент устарел.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/VersionIncompatible"
+        default:
+          $ref: "#/components/responses/Error"
+  /v1/me:
+    get:
+      tags: [auth]
+      operationId: getCurrentUser
+      summary: Текущий пользователь и его права
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+        - $ref: "#/components/parameters/ApiVersion"
+      responses:
+        "200":
+          description: Пользователь, от имени которого выполняются запросы.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CurrentUser"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        default:
+          $ref: "#/components/responses/Error"
+  /v1/auth/logout:
+    post:
+      tags: [auth]
+      operationId: logout
+      summary: Завершение сессии и отзыв токенов на стороне шлюза
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+        - $ref: "#/components/parameters/ApiVersion"
+      responses:
+        "204":
+          description: Сессия завершена, токены отозваны.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        default:
+          $ref: "#/components/responses/Error"
+  /v1/commands:
+    get:
+      tags: [commands]
+      operationId: listCommands
+      summary: Каталог команд, доступных пользователю
+      description: |
+        Содержит только команды, которые шлюз показывает текущему пользователю.
+        Команды без прав MAY присутствовать с `allowed: false` и пояснением.
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+        - $ref: "#/components/parameters/ApiVersion"
+      responses:
+        "200":
+          description: Каталог команд.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandCatalog"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        default:
+          $ref: "#/components/responses/Error"
+  /v1/commands/{commandName}/executions:
+    post:
+      tags: [commands]
+      operationId: executeCommand
+      summary: Запуск команды
+      description: |
+        Повторная отправка с тем же `Idempotency-Key` не выполняет команду повторно,
+        а возвращает уже существующее выполнение. Короткие команды отвечают `200`
+        с итогом, длительные — `202` и продолжаются асинхронно (прогресс — в теме
+        `commands` потока событий).
+      x-hrg-assumption: Поддержка Idempotency-Key не подтверждена командой шлюза (задача 2.3).
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+        - $ref: "#/components/parameters/ApiVersion"
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - name: commandName
+          in: path
+          required: true
+          description: Имя команды из каталога, например `queue.purge`.
+          schema:
+            $ref: "#/components/schemas/CommandName"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ExecuteRequest"
+      responses:
+        "200":
+          description: Команда выполнена синхронно.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Execution"
+        "202":
+          description: Команда принята и выполняется асинхронно.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/RequestId"
+            Location:
+              description: Адрес выполнения для запроса статуса.
+              schema:
+                type: string
+                format: uri-reference
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Execution"
+        "400":
+          description: Параметры не прошли проверку по схеме команды.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ValidationProblem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Тот же `Idempotency-Key` уже использован с другими параметрами.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        default:
+          $ref: "#/components/responses/Error"
+  /v1/executions:
+    get:
+      tags: [commands]
+      operationId: findExecution
+      summary: Поиск выполнения по idempotency key
+      description: |
+        Используется после обрыва соединения, когда ответ на запуск не получен.
+        `404` означает, что шлюз не знает о выполнении: для неидемпотентной
+        команды клиент показывает «результат неизвестен».
+      x-hrg-assumption: Поиск по Idempotency-Key не подтверждён командой шлюза (задача 2.3).
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+        - $ref: "#/components/parameters/ApiVersion"
+        - name: idempotencyKey
+          in: query
+          required: true
+          description: Ключ, с которым была отправлена команда.
+          schema:
+            $ref: "#/components/schemas/IdempotencyKey"
+      responses:
+        "200":
+          description: Выполнение найдено.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Execution"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Error"
+  /v1/executions/{executionId}:
+    get:
+      tags: [commands]
+      operationId: getExecution
+      summary: Статус выполнения команды
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+        - $ref: "#/components/parameters/ApiVersion"
+        - $ref: "#/components/parameters/ExecutionId"
+      responses:
+        "200":
+          description: Текущее состояние выполнения.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Execution"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Error"
+  /v1/executions/{executionId}/cancel:
+    post:
+      tags: [commands]
+      operationId: cancelExecution
+      summary: Отмена длительной команды
+      description: |
+        Доступна, если шлюз объявил `features.cancel` и команда помечена
+        `cancellable`. Итоговый статус `cancelled` приходит в ответе или событием.
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+        - $ref: "#/components/parameters/ApiVersion"
+        - $ref: "#/components/parameters/ExecutionId"
+      responses:
+        "202":
+          description: Запрос отмены принят.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Execution"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Выполнение уже завершено или не поддерживает отмену.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        default:
+          $ref: "#/components/responses/Error"
+  /v1/diagnostics:
+    get:
+      tags: [diagnostics]
+      operationId: getDiagnostics
+      summary: Диагностические сведения шлюза
+      description: Не содержит секретов; клиент дополнительно обезличивает ответ.
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+        - $ref: "#/components/parameters/ApiVersion"
+      responses:
+        "200":
+          description: Сведения для диагностического пакета.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Diagnostics"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        default:
+          $ref: "#/components/responses/Error"
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      description: |
+        Access-токен: PAT или токен корпоративного IdP (OIDC Authorization Code + PKCE).
+        Параметры IdP шлюз сообщает в `Capabilities.auth.oidc`.
+    mtls:
+      type: mutualTLS
+      description: Клиентский сертификат из хранилища Windows или PKCS#12.
+  parameters:
+    RequestId:
+      name: X-Request-Id
+      in: header
+      required: true
+      description: Идентификатор запроса, генерирует клиент.
+      schema:
+        $ref: "#/components/schemas/RequestId"
+    ApiVersion:
+      name: Hermes-Api-Version
+      in: header
+      required: true
+      description: Версия протокола, выбранная при рукопожатии.
+      schema:
+        $ref: "#/components/schemas/ApiVersion"
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Уникальный ключ запуска; повтор после обрыва использует тот же ключ.
+      schema:
+        $ref: "#/components/schemas/IdempotencyKey"
+    ExecutionId:
+      name: executionId
+      in: path
+      required: true
+      description: Идентификатор выполнения, выданный шлюзом.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 128
+  headers:
+    RequestId:
+      description: Тот же идентификатор запроса, что прислал клиент.
+      schema:
+        $ref: "#/components/schemas/RequestId"
+  responses:
+    Unauthorized:
+      description: |
+        Нет действующих учётных данных. `code`: `AUTH_REQUIRED`,
+        `AUTH_TOKEN_EXPIRED` (клиент обновляет токен) или `AUTH_METHOD_UNSUPPORTED`.
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    Forbidden:
+      description: Недостаточно прав (`PERMISSION_DENIED`).
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    NotFound:
+      description: Объект не найден (`NOT_FOUND`).
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    RateLimited:
+      description: Превышен лимит запросов (`RATE_LIMITED`), см. `retryAfter`.
+      headers:
+        Retry-After:
+          description: Через сколько секунд можно повторить.
+          schema:
+            type: integer
+            minimum: 0
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    Error:
+      description: Прочие ошибки шлюза.
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+  schemas:
+    RequestId:
+      type: string
+      format: uuid
+    IdempotencyKey:
+      type: string
+      minLength: 16
+      maxLength: 128
+      pattern: "^[A-Za-z0-9_-]+$"
+    ApiVersion:
+      description: Версия протокола `MAJOR.MINOR`.
+      type: string
+      pattern: "^[0-9]+\\.[0-9]+$"
+      examples: ["1.0"]
+    SemVer:
+      type: string
+      pattern: "^[0-9]+\\.[0-9]+\\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?$"
+      examples: ["1.4.0"]
+    VersionRange:
+      type: object
+      additionalProperties: false
+      required: [min, max]
+      properties:
+        min:
+          $ref: "#/components/schemas/ApiVersion"
+        max:
+          $ref: "#/components/schemas/ApiVersion"
+    CommandName:
+      type: string
+      pattern: "^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$"
+      maxLength: 128
+      examples: ["queue.purge"]
+    TopicName:
+      type: string
+      pattern: "^[a-z][a-z0-9._-]*$"
+      maxLength: 64
+      examples: ["logs"]
+    AuthMethod:
+      type: string
+      enum: [token, oidc, mtls]
+    Capabilities:
+      type: object
+      required: [gateway, apiVersions, minClientVersion, auth, features, heartbeat, topics]
+      properties:
+        gateway:
+          type: object
+          required: [name, version]
+          properties:
+            name:
+              type: string
+            version:
+              $ref: "#/components/schemas/SemVer"
+        apiVersions:
+          $ref: "#/components/schemas/VersionRange"
+        minClientVersion:
+          $ref: "#/components/schemas/SemVer"
+        auth:
+          type: object
+          required: [methods]
+          properties:
+            methods:
+              type: array
+              minItems: 1
+              uniqueItems: true
+              items:
+                $ref: "#/components/schemas/AuthMethod"
+            oidc:
+              $ref: "#/components/schemas/OidcParameters"
+        features:
+          type: object
+          description: Необязательные функции; отсутствующие клиент скрывает.
+          required: [cancel, cursor, idempotency]
+          properties:
+            cancel:
+              type: boolean
+            cursor:
+              type: boolean
+            idempotency:
+              type: boolean
+        heartbeat:
+          type: object
+          required: [intervalSeconds, degradedLatencyMs]
+          properties:
+            intervalSeconds:
+              type: integer
+              minimum: 1
+              maximum: 15
+              default: 15
+            degradedLatencyMs:
+              type: integer
+              minimum: 1
+        topics:
+          type: array
+          uniqueItems: true
+          items:
+            $ref: "#/components/schemas/TopicName"
+        limits:
+          type: object
+          properties:
+            requestsPerSecond:
+              type: integer
+              minimum: 1
+    OidcParameters:
+      type: object
+      description: Параметры корпоративного IdP; политика администратора имеет приоритет.
+      required: [issuer, clientId, scopes]
+      properties:
+        issuer:
+          type: string
+          format: uri
+        clientId:
+          type: string
+          minLength: 1
+        scopes:
+          type: array
+          minItems: 1
+          items:
+            type: string
+        audience:
+          type: string
+    HandshakeRequest:
+      type: object
+      additionalProperties: false
+      required: [clientName, clientVersion, apiVersions]
+      properties:
+        clientName:
+          type: string
+          const: hermes-rg
+        clientVersion:
+          $ref: "#/components/schemas/SemVer"
+        apiVersions:
+          $ref: "#/components/schemas/VersionRange"
+    HandshakeResponse:
+      type: object
+      required: [apiVersion, gatewayVersion]
+      properties:
+        apiVersion:
+          $ref: "#/components/schemas/ApiVersion"
+        gatewayVersion:
+          $ref: "#/components/schemas/SemVer"
+        sessionId:
+          type: string
+    VersionIncompatible:
+      allOf:
+        - $ref: "#/components/schemas/Problem"
+        - type: object
+          required: [minClientVersion, apiVersions]
+          properties:
+            code:
+              const: VERSION_INCOMPATIBLE
+            minClientVersion:
+              $ref: "#/components/schemas/SemVer"
+            apiVersions:
+              $ref: "#/components/schemas/VersionRange"
+    CurrentUser:
+      type: object
+      required: [subject, displayName, permissions]
+      properties:
+        subject:
+          type: string
+        displayName:
+          type: string
+        permissions:
+          type: array
+          uniqueItems: true
+          items:
+            type: string
+        tokenExpiresAt:
+          type: string
+          format: date-time
+    RiskLevel:
+      type: string
+      enum: [read, write, destructive]
+    CommandCatalog:
+      type: object
+      required: [revision, commands]
+      properties:
+        revision:
+          type: string
+          description: Меняется при изменении каталога.
+        commands:
+          type: array
+          items:
+            $ref: "#/components/schemas/CommandDescriptor"
+    CommandDescriptor:
+      type: object
+      required: [name, title, category, risk, idempotent, cancellable, async, allowed, parameters]
+      properties:
+        name:
+          $ref: "#/components/schemas/CommandName"
+        title:
+          type: string
+        description:
+          type: string
+        category:
+          type: string
+        risk:
+          $ref: "#/components/schemas/RiskLevel"
+        idempotent:
+          type: boolean
+          description: Можно ли повторить автоматически после обрыва.
+        cancellable:
+          type: boolean
+        async:
+          type: boolean
+          description: Выполняется асинхронно (ответ `202`).
+        allowed:
+          type: boolean
+        deniedReason:
+          type: string
+          description: Пояснение, если `allowed` = false.
+        requiredPermissions:
+          type: array
+          items:
+            type: string
+        confirmTarget:
+          type: string
+          description: |
+            Для `destructive`: имя параметра, значение которого оператор вводит
+            для подтверждения (например `queue`).
+        parameters:
+          description: JSON Schema (2020-12) параметров команды.
+          type: object
+    ExecuteRequest:
+      type: object
+      additionalProperties: false
+      required: [parameters]
+      properties:
+        parameters:
+          type: object
+          description: Значения по схеме `CommandDescriptor.parameters`.
+    ExecutionStatus:
+      type: string
+      description: |
+        `unknown` шлюз не возвращает: его выставляет клиент, если итог не получен.
+      enum: [accepted, running, succeeded, failed, cancelled]
+    Execution:
+      type: object
+      required: [executionId, command, idempotencyKey, requestId, status, createdAt]
+      properties:
+        executionId:
+          type: string
+        command:
+          $ref: "#/components/schemas/CommandName"
+        idempotencyKey:
+          $ref: "#/components/schemas/IdempotencyKey"
+        requestId:
+          $ref: "#/components/schemas/RequestId"
+        status:
+          $ref: "#/components/schemas/ExecutionStatus"
+        createdAt:
+          type: string
+          format: date-time
+        finishedAt:
+          type: string
+          format: date-time
+        progress:
+          type: object
+          properties:
+            percent:
+              type: number
+              minimum: 0
+              maximum: 100
+            message:
+              type: string
+        result:
+          description: Данные ответа команды (для `succeeded`).
+        error:
+          $ref: "#/components/schemas/Problem"
+    Diagnostics:
+      type: object
+      required: [gatewayVersion, uptimeSeconds, components]
+      properties:
+        gatewayVersion:
+          $ref: "#/components/schemas/SemVer"
+        uptimeSeconds:
+          type: integer
+          minimum: 0
+        components:
+          type: array
+          items:
+            type: object
+            required: [name, status]
+            properties:
+              name:
+                type: string
+              status:
+                type: string
+                enum: [ok, degraded, down]
+              detail:
+                type: string
+    ErrorCode:
+      description: |
+        Коды ошибок шлюза. Совпадают с `ErrorCode` клиента (design.md D14);
+        клиент принимает и неизвестные коды, показывая их как есть.
+      type: string
+      examples:
+        - AUTH_REQUIRED
+        - AUTH_TOKEN_EXPIRED
+        - AUTH_METHOD_UNSUPPORTED
+        - PERMISSION_DENIED
+        - NOT_FOUND
+        - VALIDATION_FAILED
+        - IDEMPOTENCY_CONFLICT
+        - RATE_LIMITED
+        - VERSION_INCOMPATIBLE
+        - CURSOR_EXPIRED
+        - COMMAND_NOT_CANCELLABLE
+        - INTERNAL
+    Problem:
+      type: object
+      description: RFC 9457 с обязательным машиночитаемым кодом.
+      required: [code, message, retryable, requestId]
+      properties:
+        type:
+          type: string
+          format: uri-reference
+        title:
+          type: string
+        status:
+          type: integer
+        code:
+          $ref: "#/components/schemas/ErrorCode"
+        message:
+          type: string
+        retryable:
+          type: boolean
+        retryAfter:
+          type: integer
+          minimum: 0
+          description: Через сколько секунд можно повторить.
+        requestId:
+          $ref: "#/components/schemas/RequestId"
+    ValidationProblem:
+      allOf:
+        - $ref: "#/components/schemas/Problem"
+        - type: object
+          required: [fields]
+          properties:
+            code:
+              const: VALIDATION_FAILED
+            fields:
+              type: array
+              items:
+                type: object
+                required: [path, message]
+                properties:
+                  path:
+                    type: string
+                    description: JSON Pointer поля, например `/nodeId`.
+                  message:
+                    type: string

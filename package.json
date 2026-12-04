@@ -16,6 +16,7 @@
     "test:e2e": "playwright test",
     "typecheck": "tsc -b",
     "lint": "eslint . && prettier --check .",
+    "lint:contracts": "redocly lint && asyncapi validate contracts/gateway.asyncapi.yaml --fail-severity=warn",
     "format": "prettier --write .",
     "gen:bindings": "cargo run --manifest-path src-tauri/Cargo.toml --example export_bindings"
   },
@@ -26,8 +27,10 @@
     "react-dom": "19.3.1"
   },
   "devDependencies": {
+    "@asyncapi/cli": "6.3.1",
     "@eslint/js": "10.0.1",
     "@playwright/test": "1.65.2",
+    "@redocly/cli": "2.87.0",
     "@tauri-apps/cli": "2.13.0",
     "@testing-library/dom": "10.4.2",
     "@testing-library/jest-dom": "8.0.0",

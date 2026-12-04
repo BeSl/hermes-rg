@@ -53,6 +53,14 @@ jobs:
       - name: ESLint + Prettier
         run: pnpm lint
 
+      - name: Контракты шлюза (redocly lint, asyncapi validate)
+        env:
+          REDOCLY_TELEMETRY: "off"
+          REDOCLY_SUPPRESS_UPDATE_NOTICE: "true"
+        run: |
+          pnpm exec asyncapi config analytics --disable
+          pnpm lint:contracts
+
       - name: TypeScript
         run: pnpm typecheck
 

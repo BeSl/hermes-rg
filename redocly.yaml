@@ -1,0 +1,11 @@
+# Линтер OpenAPI-контракта шлюза (задача 2.2).
+extends:
+  - recommended-strict
+
+apis:
+  gateway:
+    root: contracts/gateway.openapi.yaml
+
+rules:
+  # Адрес шлюза задаёт профиль; в контракте — шаблон сервера.
+  no-server-example.com: off

@@ -3,3 +3,15 @@ packages:
   - "packages/*"
   - "plugins/*"
   - "tools/*"
+
+# Установочные скрипты зависимостей запрещены явно: линтерам схем
+# (@redocly/cli, @asyncapi/cli) они не нужны — это автодополнение оболочки,
+# телеметрия и сборка вспомогательных пакетов.
+allowBuilds:
+  "@asyncapi/cli": false
+  "@hyperjump/json-pointer": false
+  "@hyperjump/json-schema-core": false
+  "@hyperjump/json-schema": false
+  "@hyperjump/pact": false
+  "@scarf/scarf": false
+  yarn: false

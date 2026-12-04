@@ -1,0 +1,323 @@
+asyncapi: 3.0.0
+info:
+  title: Hermes remote gateway — поток событий
+  version: 1.0.0-draft
+  description: |
+    Поток событий шлюза по WSS (spec `event-stream`, `gateway-session`).
+    REST-часть описана в `gateway.openapi.yaml`.
+
+    Статус: **черновик**, не согласован с командой шлюза (задача 2.3).
+    Предположения клиента:
+    - у каждого события монотонный `sequence` в пределах темы;
+    - подписка принимает cursor (последний подтверждённый `sequence` темы),
+      шлюз досылает события начиная с `cursor + 1`;
+    - если cursor устарел, шлюз присылает `gap` с `CURSOR_EXPIRED` и продолжает
+      с текущей позиции.
+
+    Аутентификация — как в REST: bearer-токен в заголовке `Authorization` при
+    upgrade или клиентский сертификат (mTLS). Версия протокола — в заголовке
+    `Hermes-Api-Version`, выбранная при рукопожатии.
+  license:
+    name: Proprietary
+defaultContentType: application/json
+servers:
+  gateway:
+    host: "{host}:{port}"
+    protocol: wss
+    description: Шлюз Hermes, адрес задаётся профилем.
+    variables:
+      host:
+        default: gateway.corp.local
+      port:
+        default: "443"
+    security:
+      - $ref: "#/components/securitySchemes/bearer"
+      - $ref: "#/components/securitySchemes/mtls"
+channels:
+  stream:
+    address: /v1/stream
+    title: Поток событий сессии
+    description: Одно WSS-соединение на сессию; темы мультиплексируются.
+    servers:
+      - $ref: "#/servers/gateway"
+    bindings:
+      ws:
+        headers:
+          type: object
+          required: [Hermes-Api-Version]
+          properties:
+            Hermes-Api-Version:
+              type: string
+              pattern: "^[0-9]+\\.[0-9]+$"
+    messages:
+      subscribe:
+        $ref: "#/components/messages/Subscribe"
+      unsubscribe:
+        $ref: "#/components/messages/Unsubscribe"
+      ping:
+        $ref: "#/components/messages/Ping"
+      subscribed:
+        $ref: "#/components/messages/Subscribed"
+      event:
+        $ref: "#/components/messages/Event"
+      gap:
+        $ref: "#/components/messages/Gap"
+      pong:
+        $ref: "#/components/messages/Pong"
+      error:
+        $ref: "#/components/messages/StreamError"
+operations:
+  sendSubscribe:
+    action: send
+    title: Подписка на темы
+    summary: Клиент подписывается на темы с cursor; повторяется после переподключения.
+    channel:
+      $ref: "#/channels/stream"
+    messages:
+      - $ref: "#/channels/stream/messages/subscribe"
+    reply:
+      channel:
+        $ref: "#/channels/stream"
+      messages:
+        - $ref: "#/channels/stream/messages/subscribed"
+  sendUnsubscribe:
+    action: send
+    title: Отписка от тем
+    channel:
+      $ref: "#/channels/stream"
+    messages:
+      - $ref: "#/channels/stream/messages/unsubscribe"
+  sendPing:
+    action: send
+    title: Heartbeat
+    summary: |
+      Не реже `heartbeat.intervalSeconds` (≤ 15 с). Два пропущенных ответа —
+      `reconnecting` с причиной `HEARTBEAT_TIMEOUT`; задержка выше
+      `heartbeat.degradedLatencyMs` — `degraded`.
+    channel:
+      $ref: "#/channels/stream"
+    messages:
+      - $ref: "#/channels/stream/messages/ping"
+    reply:
+      channel:
+        $ref: "#/channels/stream"
+      messages:
+        - $ref: "#/channels/stream/messages/pong"
+  receiveEvent:
+    action: receive
+    title: События тем
+    channel:
+      $ref: "#/channels/stream"
+    messages:
+      - $ref: "#/channels/stream/messages/event"
+  receiveGap:
+    action: receive
+    title: Разрыв потока
+    summary: Cursor устарел; клиент показывает маркер «Пропущены события с … по …».
+    channel:
+      $ref: "#/channels/stream"
+    messages:
+      - $ref: "#/channels/stream/messages/gap"
+  receiveError:
+    action: receive
+    title: Ошибки потока
+    channel:
+      $ref: "#/channels/stream"
+    messages:
+      - $ref: "#/channels/stream/messages/error"
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      description: Access-токен (PAT или OIDC) в заголовке `Authorization` при upgrade.
+    mtls:
+      type: X509
+      description: Клиентский сертификат.
+  messages:
+    Subscribe:
+      name: subscribe
+      title: Подписка
+      payload:
+        type: object
+        additionalProperties: false
+        required: [type, id, topics]
+        properties:
+          type:
+            const: subscribe
+          id:
+            $ref: "#/components/schemas/MessageId"
+          topics:
+            type: array
+            minItems: 1
+            items:
+              type: object
+              additionalProperties: false
+              required: [topic]
+              properties:
+                topic:
+                  $ref: "#/components/schemas/TopicName"
+                cursor:
+                  description: Последний полученный `sequence`; без него — с текущей позиции.
+                  $ref: "#/components/schemas/Sequence"
+      examples:
+        - name: resume
+          summary: Восстановление после обрыва
+          payload:
+            type: subscribe
+            id: 7c0e8a52-8f0a-4b8e-9d0e-3f4c2b1a0d11
+            topics:
+              - topic: logs
+                cursor: 1042
+              - topic: health
+    Unsubscribe:
+      name: unsubscribe
+      title: Отписка
+      payload:
+        type: object
+        additionalProperties: false
+        required: [type, id, topics]
+        properties:
+          type:
+            const: unsubscribe
+          id:
+            $ref: "#/components/schemas/MessageId"
+          topics:
+            type: array
+            minItems: 1
+            items:
+              $ref: "#/components/schemas/TopicName"
+    Subscribed:
+      name: subscribed
+      title: Подписка подтверждена
+      payload:
+        type: object
+        required: [type, replyTo, topics]
+        properties:
+          type:
+            const: subscribed
+          replyTo:
+            $ref: "#/components/schemas/MessageId"
+          topics:
+            type: array
+            items:
+              type: object
+              required: [topic, sequence]
+              properties:
+                topic:
+                  $ref: "#/components/schemas/TopicName"
+                sequence:
+                  description: Текущий `sequence` темы на момент подписки.
+                  $ref: "#/components/schemas/Sequence"
+    Event:
+      name: event
+      title: Событие темы
+      payload:
+        type: object
+        required: [type, topic, sequence, time, data]
+        properties:
+          type:
+            const: event
+          topic:
+            $ref: "#/components/schemas/TopicName"
+          sequence:
+            $ref: "#/components/schemas/Sequence"
+          time:
+            type: string
+            format: date-time
+          source:
+            type: string
+          level:
+            type: string
+            enum: [trace, debug, info, warn, error]
+          requestId:
+            type: string
+            format: uuid
+          data:
+            description: Содержимое события; клиент обезличивает его перед показом.
+      examples:
+        - name: log
+          payload:
+            type: event
+            topic: logs
+            sequence: 1043
+            time: "2026-12-04T12:00:00Z"
+            source: queue-worker
+            level: info
+            requestId: 0b5f3c1e-2d4a-4e8f-9a1b-6c7d8e9f0a1b
+            data:
+              message: Queue orders purged
+    Gap:
+      name: gap
+      title: Пропуск событий
+      payload:
+        type: object
+        required: [type, topic, code, fromSequence, toSequence]
+        properties:
+          type:
+            const: gap
+          topic:
+            $ref: "#/components/schemas/TopicName"
+          code:
+            const: CURSOR_EXPIRED
+          fromSequence:
+            description: Первый недоступный `sequence`.
+            $ref: "#/components/schemas/Sequence"
+          toSequence:
+            description: Последний недоступный `sequence`; дальше поток продолжается.
+            $ref: "#/components/schemas/Sequence"
+    Ping:
+      name: ping
+      title: Heartbeat клиента
+      payload:
+        type: object
+        additionalProperties: false
+        required: [type, id]
+        properties:
+          type:
+            const: ping
+          id:
+            $ref: "#/components/schemas/MessageId"
+    Pong:
+      name: pong
+      title: Ответ на heartbeat
+      payload:
+        type: object
+        required: [type, replyTo]
+        properties:
+          type:
+            const: pong
+          replyTo:
+            $ref: "#/components/schemas/MessageId"
+    StreamError:
+      name: error
+      title: Ошибка потока
+      payload:
+        type: object
+        required: [type, code, message, retryable]
+        properties:
+          type:
+            const: error
+          replyTo:
+            $ref: "#/components/schemas/MessageId"
+          code:
+            type: string
+            examples: [AUTH_TOKEN_EXPIRED, PERMISSION_DENIED, RATE_LIMITED]
+          message:
+            type: string
+          retryable:
+            type: boolean
+          retryAfter:
+            type: integer
+            minimum: 0
+  schemas:
+    MessageId:
+      type: string
+      format: uuid
+    TopicName:
+      type: string
+      pattern: "^[a-z][a-z0-9._-]*$"
+      maxLength: 64
+    Sequence:
+      type: integer
+      minimum: 0
