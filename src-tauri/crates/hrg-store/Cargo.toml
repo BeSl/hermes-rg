@@ -8,6 +8,14 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+hrg-core.workspace = true
+refinery = { version = "0.10.0", default-features = false, features = ["rusqlite-bundled"] }
+# Та же версия, что у refinery-core: иначе Connection не реализует Migrate.
+rusqlite = { version = "0.41.1", features = ["backup", "bundled"] }
+thiserror = "2.0.21"
+
+[dev-dependencies]
+tempfile = "3.27.0"
 
 [lints]
 workspace = true

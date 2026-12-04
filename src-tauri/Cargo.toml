@@ -60,9 +60,12 @@ tauri-specta.workspace = true
 [lints]
 workspace = true
 
-# cl.exe падает с D8050 на флаге -Z7 при сборке C-кода ring (mock-gateway, TLS).
-# Без debug-информации cc-rs не передаёт -Z7.
+# cl.exe падает с D8050 на флаге -Z7 при сборке C-кода ring (mock-gateway, TLS)
+# и bundled SQLite (hrg-store). Без debug-информации cc-rs не передаёт -Z7.
 [profile.dev.package.ring]
+debug = false
+
+[profile.dev.package.libsqlite3-sys]
 debug = false
 
 [profile.release]
