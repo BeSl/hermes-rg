@@ -16,7 +16,7 @@
 - [ ] 2.1 Провести инвентаризацию сценариев Hermes remote-gateway mode и заполнить таблицу в `docs/inventory.md` (функция, роль, приоритет, решение); проверить подписью владельца продукта
 - [x] 2.2 Описать `contracts/gateway.openapi.yaml` (capabilities, auth, команды, статус команды, отмена, diagnostics) и `contracts/gateway.asyncapi.yaml` (темы, cursor, heartbeat); проверить линтером схем (`redocly lint`, `asyncapi validate`)
 - [ ] 2.3 Согласовать с командой шлюза поддержку cursor/sequence, idempotency key и согласования версий; зафиксировать решение в `docs/adr/0003-gateway-contract.md`
-- [ ] 2.4 Описать перечень `ErrorCode` (D14) с признаком `retryable` и проверить экспорт в TS тестом сериализации
+- [x] 2.4 Описать перечень `ErrorCode` (D14) с признаком `retryable` и проверить экспорт в TS тестом сериализации
 - [ ] 2.5 Реализовать `tools/mock-gateway` (axum) по контракту с режимами сбоев (обрыв, задержка, `401`, `CURSOR_EXPIRED`, `RATE_LIMITED`, недоверенный TLS); проверить контрактными тестами против схем
 
 ## 3. Хранилище данных и секреты

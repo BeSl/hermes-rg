@@ -3,9 +3,10 @@
 //! Доменная логика живёт в крейтах `crates/hrg-*`; здесь только тонкий слой
 //! команд, которые UI вызывает через сгенерированные привязки `src/bindings.ts`.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use hrg_core::AppInfo;
+use hrg_core::{AppInfo, ErrorCode};
 use hrg_plugins::protocol::{self, ProtocolConfig};
 use hrg_plugins::{Broker, BrokerError, Registry};
 use serde_json::Value;
@@ -50,7 +51,20 @@ fn plugin_call(
 /// Набор IPC-команд, общий для запуска приложения и генерации привязок.
 #[must_use]
 pub fn specta_builder() -> Builder<tauri::Wry> {
-    Builder::<tauri::Wry>::new().commands(collect_commands![app_info, plugin_call])
+    Builder::<tauri::Wry>::new()
+        .commands(collect_commands![app_info, plugin_call])
+        // Единый перечень кодов ошибок (design.md D14) и признак `retryable`
+        // для UI: тип `ErrorCode` и константа `ERROR_CODE_RETRYABLE`.
+        .typ::<ErrorCode>()
+        .constant("ERROR_CODE_RETRYABLE", error_code_retryable())
+}
+
+/// Признак `retryable` для каждого кода ошибки.
+fn error_code_retryable() -> BTreeMap<&'static str, bool> {
+    ErrorCode::ALL
+        .iter()
+        .map(|code| (code.as_str(), code.retryable()))
+        .collect()
 }
 
 /// Записывает TS-привязки IPC-команд в `path`.

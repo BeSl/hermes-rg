@@ -20,6 +20,9 @@ export const commands = {
 	pluginCall: (pluginId: string, message: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("plugin_call", { pluginId, message }, options),
 };
 
+/* Constants */
+export const ERROR_CODE_RETRYABLE = {"AUTH_FAILED":false,"AUTH_ISSUER_MISMATCH":false,"AUTH_METHOD_UNSUPPORTED":false,"AUTH_REQUIRED":false,"AUTH_TOKEN_EXPIRED":false,"CAPABILITY_DENIED":false,"COMMAND_NOT_CANCELLABLE":false,"COMMAND_RESULT_UNKNOWN":false,"CONNECTION_LOST":true,"CURSOR_EXPIRED":false,"GATEWAY_UNAVAILABLE":true,"HEARTBEAT_TIMEOUT":true,"IDEMPOTENCY_CONFLICT":false,"INTERNAL":false,"NETWORK_DNS":true,"NETWORK_TIMEOUT":true,"NETWORK_UNREACHABLE":true,"NOT_FOUND":false,"PERMISSION_DENIED":false,"PLUGIN_API_INCOMPATIBLE":false,"PLUGIN_ENTRY_MISSING":false,"PLUGIN_ID_SPOOFED":false,"PLUGIN_INTEGRITY_FAILED":false,"PLUGIN_MESSAGE_INVALID":false,"PLUGIN_METHOD_UNKNOWN":false,"PLUGIN_NATIVE_CODE_FORBIDDEN":false,"PLUGIN_NOT_FOUND":false,"PLUGIN_SIGNATURE_REQUIRED":false,"PLUGIN_UNKNOWN_PERMISSION":false,"PROTOCOL_VIOLATION":false,"PROXY_FAILED":false,"RATE_LIMITED":true,"SECRET_STORE_UNAVAILABLE":false,"SESSION_LIMIT_REACHED":false,"STORAGE_FAILED":false,"TLS_PIN_MISMATCH":false,"TLS_UNTRUSTED":false,"VALIDATION_FAILED":false,"VERSION_INCOMPATIBLE":false} as const;
+
 /* Types */
 /**  Сведения о приложении, которые UI показывает в «О программе» и диагностике. */
 export type AppInfo = {
@@ -36,20 +39,88 @@ export type AppInfo = {
 /**  Отказ брокера. */
 export type BrokerError = {
 	/**  Код отказа. */
-	code: BrokerErrorCode,
+	code: ErrorCode,
 	/**  Пояснение для журнала (не для показа пользователю). */
 	message: string,
 };
 
-/**  Код отказа брокера (подмножество `ErrorCode` из design.md D14). */
-export type BrokerErrorCode = 
+/**  Код ошибки Hermes RG. */
+export type ErrorCode = 
+/**  Имя шлюза не разрешается в DNS. */
+"NETWORK_DNS" | 
+/**  Шлюз недоступен по сети (соединение отклонено, нет маршрута). */
+"NETWORK_UNREACHABLE" | 
+/**  Истекло время ожидания ответа. */
+"NETWORK_TIMEOUT" | 
+/**  Соединение оборвалось. */
+"CONNECTION_LOST" | 
+/**  Два heartbeat подряд остались без ответа. */
+"HEARTBEAT_TIMEOUT" | 
+/**  Прокси отклонил соединение или требует неподдерживаемую аутентификацию. */
+"PROXY_FAILED" | 
+/**  Шлюз временно недоступен (`503`). */
+"GATEWAY_UNAVAILABLE" | 
+/**  Сертификат шлюза не связан с доверенным корнем. */
+"TLS_UNTRUSTED" | 
+/**  Ключ шлюза не совпадает с закреплённым в профиле. */
+"TLS_PIN_MISMATCH" | 
+/**  Нужен вход. */
+"AUTH_REQUIRED" | 
+/**  Срок действия токена истёк, обновить не удалось. */
+"AUTH_TOKEN_EXPIRED" | 
+/**  Шлюз не поддерживает выбранный метод входа. */
+"AUTH_METHOD_UNSUPPORTED" | 
+/**  ID-токен выдан не тем issuer. */
+"AUTH_ISSUER_MISMATCH" | 
+/**  Вход отменён пользователем или IdP вернул ошибку. */
+"AUTH_FAILED" | 
+/**  Недостаточно прав. */
+"PERMISSION_DENIED" | 
+/**  Нет общей версии протокола или клиент устарел. */
+"VERSION_INCOMPATIBLE" | 
+/**  Ответ шлюза не соответствует контракту. */
+"PROTOCOL_VIOLATION" | 
+/**  Превышен лимит запросов; см. `retryAfter`. */
+"RATE_LIMITED" | 
+/**  Cursor устарел, часть событий недоступна. */
+"CURSOR_EXPIRED" | 
+/**  Открыто максимальное число сессий. */
+"SESSION_LIMIT_REACHED" | 
+/**  Объект не найден. */
+"NOT_FOUND" | 
+/**  Параметры не прошли проверку. */
+"VALIDATION_FAILED" | 
+/**  Idempotency key уже использован с другими параметрами. */
+"IDEMPOTENCY_CONFLICT" | 
+/**  Команда не поддерживает отмену или уже завершена. */
+"COMMAND_NOT_CANCELLABLE" | 
+/**  Итог команды неизвестен: ответ не получен, шлюз не знает статус. */
+"COMMAND_RESULT_UNKNOWN" | 
+/**  Хранилище учётных данных ОС недоступно. */
+"SECRET_STORE_UNAVAILABLE" | 
+/**  Ошибка локальной базы данных или миграции. */
+"STORAGE_FAILED" | 
+/**  У плагина нет нужного разрешения. */
+"CAPABILITY_DENIED" | 
 /**  Плагин не установлен или отключён. */
 "PLUGIN_NOT_FOUND" | 
-/**  Сообщение не соответствует протоколу. */
+/**  Сообщение плагина не соответствует протоколу. */
 "PLUGIN_MESSAGE_INVALID" | 
-/**  В сообщении указан ID плагина: попытка подмены. */
+/**  В сообщении плагина указан ID плагина: попытка подмены. */
 "PLUGIN_ID_SPOOFED" | 
-/**  Метод не существует. */
+/**  Метод Plugin API не существует. */
 "PLUGIN_METHOD_UNKNOWN" | 
-/**  У плагина нет нужного разрешения. */
-"CAPABILITY_DENIED";
+/**  В manifest нет файла `entry`. */
+"PLUGIN_ENTRY_MISSING" | 
+/**  В manifest запрошено неизвестное разрешение. */
+"PLUGIN_UNKNOWN_PERMISSION" | 
+/**  В пакете плагина есть нативный код. */
+"PLUGIN_NATIVE_CODE_FORBIDDEN" | 
+/**  Политика требует подпись, а плагин не подписан. */
+"PLUGIN_SIGNATURE_REQUIRED" | 
+/**  Файлы плагина не совпадают с подписью. */
+"PLUGIN_INTEGRITY_FAILED" | 
+/**  `apiVersion` плагина не поддерживается. */
+"PLUGIN_API_INCOMPATIBLE" | 
+/**  Внутренняя ошибка. */
+"INTERNAL";

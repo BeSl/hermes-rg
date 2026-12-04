@@ -1223,6 +1223,7 @@ version = "0.1.0"
 name = "hrg-plugins"
 version = "0.1.0"
 dependencies = [
+ "hrg-core",
  "serde",
  "serde_json",
  "specta",

@@ -13,6 +13,6 @@ pub mod id;
 pub mod protocol;
 pub mod registry;
 
-pub use broker::{Broker, BrokerError, BrokerErrorCode};
+pub use broker::{Broker, BrokerError, ErrorCode};
 pub use id::PluginId;
 pub use registry::{Capability, PluginEntry, Registry};

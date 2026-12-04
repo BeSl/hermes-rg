@@ -16,6 +16,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use specta::Type;
 
+pub use hrg_core::ErrorCode;
+
 use crate::id::PluginId;
 use crate::registry::{Capability, Registry};
 
@@ -25,34 +27,18 @@ pub const MAX_MESSAGE_BYTES: usize = 64 * 1024;
 /// Сколько последних событий аудита хранит прототип в памяти.
 pub const AUDIT_CAPACITY: usize = 1000;
 
-/// Код отказа брокера (подмножество `ErrorCode` из design.md D14).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum BrokerErrorCode {
-    /// Плагин не установлен или отключён.
-    PluginNotFound,
-    /// Сообщение не соответствует протоколу.
-    PluginMessageInvalid,
-    /// В сообщении указан ID плагина: попытка подмены.
-    PluginIdSpoofed,
-    /// Метод не существует.
-    PluginMethodUnknown,
-    /// У плагина нет нужного разрешения.
-    CapabilityDenied,
-}
-
 /// Отказ брокера.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct BrokerError {
     /// Код отказа.
-    pub code: BrokerErrorCode,
+    pub code: ErrorCode,
     /// Пояснение для журнала (не для показа пользователю).
     pub message: String,
 }
 
 impl BrokerError {
-    fn new(code: BrokerErrorCode, message: impl Into<String>) -> Self {
+    fn new(code: ErrorCode, message: impl Into<String>) -> Self {
         Self {
             code,
             message: message.into(),
@@ -66,7 +52,7 @@ pub enum AuditOutcome {
     /// Вызов выполнен.
     Allowed,
     /// Вызов отклонён.
-    Denied(BrokerErrorCode),
+    Denied(ErrorCode),
 }
 
 /// Событие аудита брокера.
@@ -171,54 +157,45 @@ impl Broker {
         message: &str,
         event: &mut AuditEvent,
     ) -> Result<Value, BrokerError> {
-        let id = PluginId::parse(channel_plugin_id).map_err(|_| {
-            BrokerError::new(BrokerErrorCode::PluginNotFound, "неверный ID плагина")
-        })?;
+        let id = PluginId::parse(channel_plugin_id)
+            .map_err(|_| BrokerError::new(ErrorCode::PluginNotFound, "неверный ID плагина"))?;
         let entry = self
             .registry
             .get(&id)
             .filter(|e| e.enabled)
-            .ok_or_else(|| BrokerError::new(BrokerErrorCode::PluginNotFound, "плагин не найден"))?;
+            .ok_or_else(|| BrokerError::new(ErrorCode::PluginNotFound, "плагин не найден"))?;
 
         if message.len() > MAX_MESSAGE_BYTES {
             return Err(BrokerError::new(
-                BrokerErrorCode::PluginMessageInvalid,
+                ErrorCode::PluginMessageInvalid,
                 "сообщение слишком большое",
             ));
         }
         let raw: Value = serde_json::from_str(message).map_err(|e| {
-            BrokerError::new(
-                BrokerErrorCode::PluginMessageInvalid,
-                format!("сообщение: {e}"),
-            )
+            BrokerError::new(ErrorCode::PluginMessageInvalid, format!("сообщение: {e}"))
         })?;
         event.method = raw.get("method").and_then(Value::as_str).map(str::to_owned);
 
         if let Some(claimed) = claimed_plugin_id(&raw) {
             event.claimed_plugin_id = Some(claimed);
             return Err(BrokerError::new(
-                BrokerErrorCode::PluginIdSpoofed,
+                ErrorCode::PluginIdSpoofed,
                 "ID плагина определяется по каналу; поле pluginId запрещено",
             ));
         }
 
         let msg: PluginMessage = serde_json::from_value(raw).map_err(|e| {
-            BrokerError::new(
-                BrokerErrorCode::PluginMessageInvalid,
-                format!("сообщение: {e}"),
-            )
+            BrokerError::new(ErrorCode::PluginMessageInvalid, format!("сообщение: {e}"))
         })?;
         let method = METHODS
             .iter()
             .find(|m| m.name == msg.method)
-            .ok_or_else(|| {
-                BrokerError::new(BrokerErrorCode::PluginMethodUnknown, "неизвестный метод")
-            })?;
+            .ok_or_else(|| BrokerError::new(ErrorCode::PluginMethodUnknown, "неизвестный метод"))?;
         if let Some(cap) = method.capability
             && !entry.capabilities.contains(&cap)
         {
             return Err(BrokerError::new(
-                BrokerErrorCode::CapabilityDenied,
+                ErrorCode::CapabilityDenied,
                 format!("нет разрешения {}", cap.as_str()),
             ));
         }
@@ -285,14 +262,14 @@ mod tests {
         ] {
             let b = broker();
             let e = b.call("probe", msg).expect_err(msg);
-            assert_eq!(e.code, BrokerErrorCode::PluginIdSpoofed, "{msg}");
+            assert_eq!(e.code, ErrorCode::PluginIdSpoofed, "{msg}");
             let audit = b.audit();
             assert_eq!(audit.len(), 1);
             assert_eq!(audit[0].channel_plugin_id, "probe");
             assert_eq!(audit[0].claimed_plugin_id.as_deref(), Some("sample-audit"));
             assert_eq!(
                 audit[0].outcome,
-                AuditOutcome::Denied(BrokerErrorCode::PluginIdSpoofed)
+                AuditOutcome::Denied(ErrorCode::PluginIdSpoofed)
             );
         }
     }
@@ -305,7 +282,7 @@ mod tests {
             r#"{"method":"gateway.status","caller":{"pluginId":"sample-audit"}}"#,
         ] {
             let e = broker().call("probe", msg).expect_err(msg);
-            assert_eq!(e.code, BrokerErrorCode::PluginMessageInvalid, "{msg}");
+            assert_eq!(e.code, ErrorCode::PluginMessageInvalid, "{msg}");
         }
         // В params pluginId — просто данные: метод выполняется от имени канала.
         let r = broker()
@@ -323,7 +300,7 @@ mod tests {
         let e = b
             .call("probe", r#"{"method":"gateway.status"}"#)
             .expect_err("probe без gateway.read");
-        assert_eq!(e.code, BrokerErrorCode::CapabilityDenied);
+        assert_eq!(e.code, ErrorCode::CapabilityDenied);
         assert!(
             b.call("sample-audit", r#"{"method":"gateway.status"}"#)
                 .is_ok()
@@ -333,7 +310,7 @@ mod tests {
         assert_eq!(audit.len(), 2);
         assert_eq!(
             audit[0].outcome,
-            AuditOutcome::Denied(BrokerErrorCode::CapabilityDenied)
+            AuditOutcome::Denied(ErrorCode::CapabilityDenied)
         );
         assert_eq!(audit[0].method.as_deref(), Some("gateway.status"));
         assert_eq!(audit[1].outcome, AuditOutcome::Allowed);
@@ -345,7 +322,7 @@ mod tests {
             let e = broker()
                 .call(id, r#"{"method":"host.ping"}"#)
                 .expect_err(id);
-            assert_eq!(e.code, BrokerErrorCode::PluginNotFound, "{id:?}");
+            assert_eq!(e.code, ErrorCode::PluginNotFound, "{id:?}");
         }
     }
 
@@ -365,12 +342,12 @@ mod tests {
             big.as_str(),
         ] {
             let e = broker().call("probe", msg).expect_err(msg);
-            assert_eq!(e.code, BrokerErrorCode::PluginMessageInvalid);
+            assert_eq!(e.code, ErrorCode::PluginMessageInvalid);
         }
         let e = broker()
             .call("probe", r#"{"method":"fs.read"}"#)
             .expect_err("неизвестный метод");
-        assert_eq!(e.code, BrokerErrorCode::PluginMethodUnknown);
+        assert_eq!(e.code, ErrorCode::PluginMethodUnknown);
     }
 
     #[test]

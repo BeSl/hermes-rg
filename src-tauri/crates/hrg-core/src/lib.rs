@@ -7,6 +7,10 @@
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
+pub mod error;
+
+pub use error::ErrorCode;
+
 /// Отображаемое имя продукта.
 pub const PRODUCT_NAME: &str = "Hermes RG";
 
