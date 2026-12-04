@@ -1,0 +1,64 @@
+import { describe, expect, it } from "vitest";
+
+import { toDraft } from "./ProfileForm";
+import {
+  EMPTY_FILTER,
+  filterProfiles,
+  isFilterActive,
+  isProfileError,
+  profileTags,
+  sortProfiles,
+  type Profile,
+} from "./model";
+
+function profile(id: string, name: string, url: string, tags: string[]): Profile {
+  return {
+    id,
+    name,
+    url,
+    authMethod: "token",
+    tags,
+    note: null,
+    createdAt: "2026-12-01T10:00:00Z",
+    updatedAt: "2026-12-01T10:00:00Z",
+  };
+}
+
+const list = [
+  profile("b", "stage", "wss://stage.example.com", ["stage"]),
+  profile("a", "Prod EU", "https://gw-eu.example.com", ["prod", "eu"]),
+];
+
+describe("profiles model", () => {
+  it("сортирует по имени без учёта регистра", () => {
+    expect(sortProfiles(list).map((p) => p.name)).toEqual(["Prod EU", "stage"]);
+  });
+
+  it("собирает теги без повторов", () => {
+    expect(profileTags([...list, list[1] as Profile])).toEqual(["eu", "prod", "stage"]);
+  });
+
+  it("без фильтров возвращает все профили", () => {
+    expect(filterProfiles(list, EMPTY_FILTER, () => "disconnected")).toHaveLength(2);
+    expect(isFilterActive(EMPTY_FILTER)).toBe(false);
+    expect(isFilterActive({ ...EMPTY_FILTER, query: "  " })).toBe(false);
+    expect(isFilterActive({ ...EMPTY_FILTER, tag: "prod" })).toBe(true);
+  });
+
+  it("тег сравнивается точно", () => {
+    const filtered = filterProfiles(list, { ...EMPTY_FILTER, tag: "pro" }, () => "disconnected");
+    expect(filtered).toEqual([]);
+  });
+
+  it("распознаёт ProfileError", () => {
+    expect(isProfileError({ code: "NOT_FOUND", message: "нет", fields: [] })).toBe(true);
+    expect(isProfileError({ code: "NOT_FOUND", message: "нет" })).toBe(false);
+    expect(isProfileError("ошибка")).toBe(false);
+  });
+
+  it("форма превращает теги и пустую заметку в черновик", () => {
+    expect(
+      toDraft({ name: "A", url: "https://a", authMethod: "mtls", tags: "x, ,y", note: "  " }),
+    ).toEqual({ name: "A", url: "https://a", authMethod: "mtls", tags: ["x", "y"], note: null });
+  });
+});

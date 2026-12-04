@@ -12,14 +12,17 @@ vi.mock("./bindings", () => ({
         maxSessions: 5,
       }),
     ),
+    profilesList: vi.fn(() => Promise.resolve([])),
+    profileActive: vi.fn(() => Promise.resolve(null)),
   },
 }));
 
 describe("App", () => {
   it("показывает сведения, полученные из Rust через IPC", async () => {
     render(<App />);
-    expect(screen.getByRole("status")).toHaveTextContent("Загрузка");
+    expect(screen.getByText("Загрузка…")).toHaveAttribute("role", "status");
     expect(await screen.findByText("0.1.0")).toBeInTheDocument();
     expect(screen.getByText("до 5")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Шлюзы" })).toBeInTheDocument();
   });
 });

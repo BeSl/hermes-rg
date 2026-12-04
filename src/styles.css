@@ -35,3 +35,122 @@ body {
   border: 1px solid color-mix(in srgb, currentColor 25%, transparent);
   border-radius: 6px;
 }
+
+/* Экран «Шлюзы» (задача 4.3). Оформление Liquid Glass — задача 9.2. */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.gateways__header {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.gateways__notice:empty {
+  display: none;
+}
+
+.gateways__filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 12px;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.field__hint {
+  margin: 0;
+  font-size: 0.9em;
+  opacity: 0.75;
+}
+
+.field__error {
+  margin: 0;
+  color: #c42b1c;
+}
+
+[aria-invalid="true"] {
+  outline: 2px solid #c42b1c;
+}
+
+.gateways__table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.gateways__table th,
+.gateways__table td {
+  padding: 6px 8px;
+  text-align: left;
+  border-bottom: 1px solid color-mix(in srgb, currentColor 15%, transparent);
+}
+
+.gateways__url {
+  overflow-wrap: anywhere;
+}
+
+.gateways__actions {
+  display: flex;
+  gap: 6px;
+  justify-content: flex-end;
+}
+
+.tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.tags li,
+.badge {
+  padding: 0 6px;
+  border-radius: 4px;
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+
+.profile-form {
+  display: grid;
+  gap: 10px;
+  max-width: 480px;
+  margin-block: 12px;
+}
+
+.profile-form__actions,
+.dialog__actions {
+  display: flex;
+  gap: 8px;
+}
+
+.dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: rgb(0 0 0 / 40%);
+}
+
+.dialog {
+  max-width: 420px;
+  padding: 20px;
+  border-radius: 8px;
+  background: Canvas;
+  color: CanvasText;
+}
+
+.danger {
+  color: #c42b1c;
+}

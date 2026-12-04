@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { commands, type AppInfo } from "./bindings";
 import { PluginLab } from "./plugins/PluginLab";
+import { GatewaysScreen } from "./profiles/GatewaysScreen";
 
 type LoadState =
   { kind: "loading" } | { kind: "ready"; info: AppInfo } | { kind: "error"; message: string };
@@ -41,6 +42,7 @@ export function App() {
           <dd>до {state.info.maxSessions}</dd>
         </dl>
       )}
+      <GatewaysScreen />
       {import.meta.env.DEV && import.meta.env.MODE !== "test" && <PluginLab />}
     </main>
   );
