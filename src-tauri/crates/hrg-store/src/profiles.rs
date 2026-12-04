@@ -12,7 +12,8 @@ use crate::{NOW, Store, StoreError};
 /// Ключ настройки с ID активного профиля.
 const ACTIVE_PROFILE_KEY: &str = "active_profile_id";
 
-const COLUMNS: &str = "id, name, url, auth_method, tags, note, created_at, updated_at";
+const COLUMNS: &str =
+    "id, name, url, auth_method, tags, note, created_at, updated_at, connect_on_launch";
 
 impl From<StoreError> for ProfileError {
     fn from(error: StoreError) -> Self {
@@ -49,6 +50,7 @@ fn read_profile(row: &Row<'_>) -> rusqlite::Result<Profile> {
         note: row.get(5)?,
         created_at: row.get(6)?,
         updated_at: row.get(7)?,
+        connect_on_launch: row.get(8)?,
     })
 }
 
@@ -68,6 +70,7 @@ fn audit_params(profile: &Profile) -> Value {
         "name": profile.name,
         "url": profile.url,
         "authMethod": profile.auth_method.as_str(),
+        "connectOnLaunch": profile.connect_on_launch,
     })
 }
 
@@ -135,8 +138,9 @@ impl Store {
             .query_row(
                 &format!(
                     "INSERT INTO profiles \
-                     (id, name, name_key, url, auth_method, tags, note, created_at, updated_at) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, {NOW}, {NOW}) RETURNING {COLUMNS}"
+                     (id, name, name_key, url, auth_method, tags, note, connect_on_launch, \
+                     created_at, updated_at) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, {NOW}, {NOW}) RETURNING {COLUMNS}"
                 ),
                 params![
                     id,
@@ -146,6 +150,7 @@ impl Store {
                     valid.auth_method.as_str(),
                     tags,
                     valid.note,
+                    valid.connect_on_launch,
                 ],
                 read_profile,
             )
@@ -179,7 +184,8 @@ impl Store {
             .query_row(
                 &format!(
                     "UPDATE profiles SET name = ?2, name_key = ?3, url = ?4, auth_method = ?5, \
-                     tags = ?6, note = ?7, updated_at = {NOW} WHERE id = ?1 RETURNING {COLUMNS}"
+                     tags = ?6, note = ?7, connect_on_launch = ?8, updated_at = {NOW} \
+                     WHERE id = ?1 RETURNING {COLUMNS}"
                 ),
                 params![
                     id,
@@ -189,6 +195,7 @@ impl Store {
                     valid.auth_method.as_str(),
                     tags,
                     valid.note,
+                    valid.connect_on_launch,
                 ],
                 read_profile,
             )
@@ -237,6 +244,29 @@ impl Store {
         )?;
         tx.commit().map_err(db_error)?;
         Ok(profile)
+    }
+
+    /// Профили с включённой опцией «Подключаться при запуске», по имени.
+    ///
+    /// Остальные профили, в том числе активный, при запуске не подключаются
+    /// (spec `gateway-profiles`, «Восстановление выбора после перезапуска»).
+    ///
+    /// # Errors
+    ///
+    /// `STORAGE_FAILED` при ошибке базы.
+    pub fn launch_profiles(&self) -> Result<Vec<Profile>, ProfileError> {
+        let mut stmt = self
+            .reader()
+            .prepare(&format!(
+                "SELECT {COLUMNS} FROM profiles WHERE connect_on_launch = 1 ORDER BY name_key, id"
+            ))
+            .map_err(db_error)?;
+        let profiles = stmt
+            .query_map([], read_profile)
+            .map_err(db_error)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(db_error)?;
+        Ok(profiles)
     }
 
     /// ID активного профиля, если он выбран и существует.

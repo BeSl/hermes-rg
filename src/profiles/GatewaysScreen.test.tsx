@@ -27,6 +27,7 @@ function profile(id: string, name: string, url: string, tags: string[]): Profile
     authMethod: "token",
     tags,
     note: null,
+    connectOnLaunch: false,
     createdAt: "2026-12-01T10:00:00Z",
     updatedAt: "2026-12-01T10:00:00Z",
   };
@@ -176,6 +177,7 @@ describe("GatewaysScreen: форма профиля", () => {
         authMethod: "token",
         tags: ["prod", "eu"],
         note: null,
+        connectOnLaunch: false,
       }),
     );
     await waitFor(() => expect(screen.queryByRole("form")).not.toBeInTheDocument());
@@ -273,11 +275,39 @@ describe("GatewaysScreen: форма профиля", () => {
         authMethod: "oidc",
         tags: ["prod", "eu"],
         note: "основной",
+        connectOnLaunch: false,
       }),
     );
     await waitFor(() => expect(rows()).toEqual(["Prod EU-1", "Prod US", "Stage"]));
   });
 
+  it("сохраняет опцию «Подключаться при запуске», по умолчанию она выключена", async () => {
+    const updated = { ...prod, connectOnLaunch: true };
+    mocks.profileUpdate.mockResolvedValue({ profile: updated, connectionChanged: false });
+    render(<GatewaysScreen />);
+    await screen.findByRole("table");
+
+    fireEvent.click(screen.getByRole("button", { name: "Добавить шлюз" }));
+    expect(screen.getByRole("checkbox", { name: "Подключаться при запуске" })).not.toBeChecked();
+    fireEvent.click(screen.getByRole("button", { name: "Отмена" }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Изменить Prod EU" }));
+    const option = screen.getByRole("checkbox", { name: "Подключаться при запуске" });
+    expect(option).not.toBeChecked();
+    fireEvent.click(option);
+    expect(option).toBeChecked();
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+
+    await waitFor(() =>
+      expect(mocks.profileUpdate).toHaveBeenCalledWith(
+        "p1",
+        expect.objectContaining({ connectOnLaunch: true }),
+      ),
+    );
+    await waitFor(() => expect(screen.queryByRole("form")).not.toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: "Изменить Prod EU" }));
+    expect(screen.getByRole("checkbox", { name: "Подключаться при запуске" })).toBeChecked();
+  });
   it("отмена закрывает форму без сохранения", async () => {
     render(<GatewaysScreen />);
     await screen.findByRole("table");

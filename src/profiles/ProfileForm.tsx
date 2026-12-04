@@ -15,6 +15,7 @@ type Values = {
   authMethod: AuthMethod;
   tags: string;
   note: string;
+  connectOnLaunch: boolean;
 };
 
 function initialValues(profile: Profile | undefined): Values {
@@ -24,6 +25,7 @@ function initialValues(profile: Profile | undefined): Values {
     authMethod: profile?.authMethod ?? "token",
     tags: profile?.tags.join(", ") ?? "",
     note: profile?.note ?? "",
+    connectOnLaunch: profile?.connectOnLaunch ?? false,
   };
 }
 
@@ -38,6 +40,7 @@ export function toDraft(values: Values): ProfileDraft_Deserialize {
       .map((tag) => tag.trim())
       .filter((tag) => tag !== ""),
     note: values.note.trim() === "" ? null : values.note,
+    connectOnLaunch: values.connectOnLaunch,
   };
 }
 
@@ -205,6 +208,24 @@ export function ProfileForm({ profile, onSave, onCancel }: ProfileFormProps) {
           onChange={(e) => change("note", e.target.value)}
         />
         {errorText("note")}
+      </div>
+
+      <div className="field field--checkbox">
+        <input
+          id={`${id}-connectOnLaunch`}
+          name="connectOnLaunch"
+          type="checkbox"
+          checked={values.connectOnLaunch}
+          aria-describedby={`${id}-connectOnLaunch-hint`}
+          onChange={(e) => {
+            const checked = e.target.checked;
+            setValues((prev) => ({ ...prev, connectOnLaunch: checked }));
+          }}
+        />
+        <label htmlFor={`${id}-connectOnLaunch`}>Подключаться при запуске</label>
+        <p id={`${id}-connectOnLaunch-hint`} className="field__hint">
+          Сессия откроется сама при старте приложения
+        </p>
       </div>
 
       <div className="profile-form__actions">

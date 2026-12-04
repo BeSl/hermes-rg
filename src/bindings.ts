@@ -180,6 +180,8 @@ export type ProfileDraft_Deserialize = {
 	tags?: string[],
 	/**  Заметка. */
 	note?: string | null,
+	/**  «Подключаться при запуске» (spec `gateway-session`); по умолчанию выключено. */
+	connectOnLaunch?: boolean,
 };
 
 /**  Поля формы профиля, как их ввёл оператор. */
@@ -194,6 +196,8 @@ export type ProfileDraft_Serialize = {
 	tags: string[],
 	/**  Заметка. */
 	note: string | null,
+	/**  «Подключаться при запуске» (spec `gateway-session`); по умолчанию выключено. */
+	connectOnLaunch: boolean,
 };
 
 /**  Отказ операции с профилем. */
@@ -252,6 +256,8 @@ export type Profile_Deserialize = {
 	tags: string[],
 	/**  Заметка. */
 	note?: string | null,
+	/**  «Подключаться при запуске». */
+	connectOnLaunch: boolean,
 	/**  Время создания (RFC 3339, UTC). */
 	createdAt: string,
 	/**  Время последнего изменения (RFC 3339, UTC). */
@@ -272,6 +278,8 @@ export type Profile_Serialize = {
 	tags: string[],
 	/**  Заметка. */
 	note: string | null,
+	/**  «Подключаться при запуске». */
+	connectOnLaunch: boolean,
 	/**  Время создания (RFC 3339, UTC). */
 	createdAt: string,
 	/**  Время последнего изменения (RFC 3339, UTC). */

@@ -97,6 +97,7 @@ fn profile_changes_are_audited() {
         auth_method: AuthMethod::Token,
         tags: Vec::new(),
         note: Some("заметка".to_owned()),
+        connect_on_launch: false,
     };
     let profile = store.create_profile(&draft).expect("создан");
     draft.url = "https://gw-eu2.example.com".to_owned();

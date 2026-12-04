@@ -69,6 +69,18 @@ body {
   gap: 2px;
 }
 
+/* Флажок слева от подписи, подсказка под ними. */
+.field--checkbox {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 6px;
+}
+
+.field--checkbox .field__hint {
+  flex-basis: 100%;
+}
+
 .field__hint {
   margin: 0;
   font-size: 0.9em;

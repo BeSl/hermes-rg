@@ -22,6 +22,7 @@ function profile(id: string, name: string, url: string, tags: string[]): Profile
     authMethod: "token",
     tags,
     note: null,
+    connectOnLaunch: false,
     createdAt: "2026-12-01T10:00:00Z",
     updatedAt: "2026-12-01T10:00:00Z",
   };
@@ -60,9 +61,16 @@ describe("profiles model", () => {
   });
 
   it("форма превращает теги и пустую заметку в черновик", () => {
-    expect(
-      toDraft({ name: "A", url: "https://a", authMethod: "mtls", tags: "x, ,y", note: "  " }),
-    ).toEqual({ name: "A", url: "https://a", authMethod: "mtls", tags: ["x", "y"], note: null });
+    const values = { name: "A", url: "https://a", authMethod: "mtls" as const, tags: "x, ,y" };
+    expect(toDraft({ ...values, note: "  ", connectOnLaunch: false })).toEqual({
+      name: "A",
+      url: "https://a",
+      authMethod: "mtls",
+      tags: ["x", "y"],
+      note: null,
+      connectOnLaunch: false,
+    });
+    expect(toDraft({ ...values, note: "", connectOnLaunch: true }).connectOnLaunch).toBe(true);
   });
 });
 

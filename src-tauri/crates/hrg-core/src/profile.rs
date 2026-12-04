@@ -78,6 +78,9 @@ pub struct ProfileDraft {
     /// Заметка.
     #[serde(default)]
     pub note: Option<String>,
+    /// «Подключаться при запуске» (spec `gateway-session`); по умолчанию выключено.
+    #[serde(default)]
+    pub connect_on_launch: bool,
 }
 
 /// Сохранённый профиль шлюза.
@@ -96,6 +99,8 @@ pub struct Profile {
     pub tags: Vec<String>,
     /// Заметка.
     pub note: Option<String>,
+    /// «Подключаться при запуске».
+    pub connect_on_launch: bool,
     /// Время создания (RFC 3339, UTC).
     pub created_at: String,
     /// Время последнего изменения (RFC 3339, UTC).
@@ -234,6 +239,8 @@ pub struct ValidProfile {
     pub tags: Vec<String>,
     /// Заметка без пробелов по краям; `None`, если пустая.
     pub note: Option<String>,
+    /// «Подключаться при запуске».
+    pub connect_on_launch: bool,
 }
 
 impl ProfileDraft {
@@ -260,6 +267,7 @@ impl ProfileDraft {
                 auth_method: self.auth_method,
                 tags,
                 note,
+                connect_on_launch: self.connect_on_launch,
             }),
             _ => Err(ProfileError::invalid(errors)),
         }
@@ -387,6 +395,7 @@ mod tests {
             auth_method: AuthMethod::Token,
             tags: Vec::new(),
             note: None,
+            connect_on_launch: false,
         }
     }
 
@@ -516,5 +525,9 @@ mod tests {
         .expect("deserialize");
         assert_eq!(draft.auth_method, AuthMethod::Oidc);
         assert!(draft.tags.is_empty());
+        assert!(
+            !draft.connect_on_launch,
+            "«Подключаться при запуске» выключено по умолчанию"
+        );
     }
 }

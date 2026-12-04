@@ -22,6 +22,7 @@ fn draft(name: &str, url: &str) -> ProfileDraft {
         auth_method: AuthMethod::Token,
         tags: Vec::new(),
         note: None,
+        connect_on_launch: false,
     }
 }
 
@@ -227,6 +228,7 @@ fn profile_table_has_no_secret_columns() {
             "note",
             "created_at",
             "updated_at",
+            "connect_on_launch",
         ]
     );
 }
@@ -243,4 +245,68 @@ fn url_with_credentials_is_not_stored() {
 
     let raw = std::fs::read(dir.path().join("hermes-rg.db")).expect("файл базы");
     assert!(!raw.windows(7).any(|w| w == b"hunter2"));
+}
+
+/// Задача 4.5: активный профиль и «Подключаться при запуске» переживают
+/// перезапуск; без опции активный профиль не подключается автоматически.
+#[test]
+fn launch_settings_survive_restart() {
+    let dir = tempdir();
+    let (eu_id, stage_id) = {
+        let mut store = open(&dir);
+        let eu = store
+            .create_profile(&draft("Prod EU", "https://gw-eu.example.com"))
+            .expect("профиль");
+        assert!(!eu.connect_on_launch, "по умолчанию выключено");
+        let mut stage_draft = draft("Stage", "https://stage.example.com");
+        stage_draft.connect_on_launch = true;
+        let stage = store.create_profile(&stage_draft).expect("профиль");
+        store.set_active_profile(Some(&eu.id)).expect("выбор");
+        (eu.id, stage.id)
+    };
+
+    // Первый перезапуск: выбор и опция восстановлены.
+    let mut store = open(&dir);
+    assert_eq!(
+        store.active_profile_id().expect("активный"),
+        Some(eu_id.clone())
+    );
+    let launch: Vec<String> = store
+        .launch_profiles()
+        .expect("автоподключение")
+        .into_iter()
+        .map(|p| p.id)
+        .collect();
+    assert_eq!(
+        launch,
+        std::slice::from_ref(&stage_id),
+        "активный без опции не подключается"
+    );
+
+    // Оператор включает опцию у Prod EU и выключает у Stage.
+    let mut eu_draft = draft("Prod EU", "https://gw-eu.example.com");
+    eu_draft.connect_on_launch = true;
+    let update = store.update_profile(&eu_id, &eu_draft).expect("изменение");
+    assert!(update.profile.connect_on_launch);
+    assert!(!update.connection_changed, "опция не меняет подключение");
+    store
+        .update_profile(&stage_id, &draft("Stage", "https://stage.example.com"))
+        .expect("изменение");
+    drop(store);
+
+    // Второй перезапуск.
+    let store = open(&dir);
+    assert_eq!(
+        store.active_profile_id().expect("активный"),
+        Some(eu_id.clone())
+    );
+    let launch: Vec<String> = store
+        .launch_profiles()
+        .expect("автоподключение")
+        .into_iter()
+        .map(|p| p.id)
+        .collect();
+    assert_eq!(launch, std::slice::from_ref(&eu_id));
+    let stage = store.profile(&stage_id).expect("чтение").expect("есть");
+    assert!(!stage.connect_on_launch);
 }

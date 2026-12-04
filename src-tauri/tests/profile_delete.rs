@@ -55,6 +55,7 @@ fn create(store: &mut Store, name: &str) -> Profile {
             auth_method: AuthMethod::Token,
             tags: vec!["prod".to_owned()],
             note: None,
+            connect_on_launch: false,
         })
         .expect("профиль создан")
 }
