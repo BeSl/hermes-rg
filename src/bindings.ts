@@ -18,6 +18,26 @@ export const commands = {
 	 *  произвольной разрядности не теряют точность при экспорте типов в TS.
 	 */
 	pluginCall: (pluginId: string, message: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("plugin_call", { pluginId, message }, options),
+	/**  Список профилей шлюзов. */
+	profilesList: (options?: InvokeOptions) => __TAURI_INVOKE<Profile_Serialize[]>("profiles_list", undefined, options),
+	/**  Создаёт профиль шлюза. */
+	profileCreate: (draft: ProfileDraft_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<Profile_Serialize>("profile_create", { draft }, options),
+	/**
+	 *  Изменяет профиль шлюза.
+	 * 
+	 *  `connectionChanged` в ответе означает, что изменились URL или метод входа.
+	 *  Подтверждение такого изменения при активной сессии — задача 4.4.
+	 */
+	profileUpdate: (id: string, draft: ProfileDraft_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ProfileUpdate_Serialize>("profile_update", { id, draft }, options),
+	/**
+	 *  Удаляет профиль шлюза. UI вызывает команду после подтверждения оператора;
+	 *  удаление секретов и запись аудита — задача 4.2.
+	 */
+	profileDelete: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<Profile_Serialize>("profile_delete", { id }, options),
+	/**  ID активного профиля. */
+	profileActive: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("profile_active", undefined, options),
+	/**  Выбирает активный профиль (`null` — снять выбор). */
+	profileSetActive: (id: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("profile_set_active", { id }, options),
 };
 
 /* Constants */
@@ -35,6 +55,15 @@ export type AppInfo = {
 	/**  Максимум одновременных сессий со шлюзами. */
 	maxSessions: number,
 };
+
+/**  Метод входа на шлюз (`AuthMethod` в `contracts/gateway.openapi.yaml`). */
+export type AuthMethod = 
+/**  Bearer-токен (PAT). */
+"token" | 
+/**  OAuth 2.0 / OIDC Authorization Code + PKCE через системный браузер. */
+"oidc" | 
+/**  Клиентский сертификат (mTLS). */
+"mtls";
 
 /**  Отказ брокера. */
 export type BrokerError = {
@@ -124,3 +153,127 @@ export type ErrorCode =
 "PLUGIN_API_INCOMPATIBLE" | 
 /**  Внутренняя ошибка. */
 "INTERNAL";
+
+/**  Ошибка поля, которую форма показывает рядом с полем. */
+export type FieldError = {
+	/**  Поле. */
+	field: ProfileField,
+	/**  Текст для оператора. */
+	message: string,
+};
+
+/**  Сохранённый профиль шлюза. */
+export type Profile = Profile_Serialize | Profile_Deserialize;
+
+/**  Поля формы профиля, как их ввёл оператор. */
+export type ProfileDraft = ProfileDraft_Serialize | ProfileDraft_Deserialize;
+
+/**  Поля формы профиля, как их ввёл оператор. */
+export type ProfileDraft_Deserialize = {
+	/**  Отображаемое имя. */
+	name: string,
+	/**  URL шлюза. */
+	url: string,
+	/**  Метод входа. */
+	authMethod: AuthMethod,
+	/**  Теги. */
+	tags?: string[],
+	/**  Заметка. */
+	note?: string | null,
+};
+
+/**  Поля формы профиля, как их ввёл оператор. */
+export type ProfileDraft_Serialize = {
+	/**  Отображаемое имя. */
+	name: string,
+	/**  URL шлюза. */
+	url: string,
+	/**  Метод входа. */
+	authMethod: AuthMethod,
+	/**  Теги. */
+	tags: string[],
+	/**  Заметка. */
+	note: string | null,
+};
+
+/**  Отказ операции с профилем. */
+export type ProfileError = {
+	/**  Код ошибки (design.md D14). */
+	code: ErrorCode,
+	/**  Пояснение. */
+	message: string,
+	/**  Ошибки полей формы; пусто, если ошибка не относится к полям. */
+	fields: FieldError[],
+};
+
+/**  Поле формы профиля. */
+export type ProfileField = 
+/**  Имя. */
+"name" | 
+/**  URL. */
+"url" | 
+/**  Метод входа. */
+"authMethod" | 
+/**  Теги. */
+"tags" | 
+/**  Заметка. */
+"note";
+
+/**  Результат изменения профиля. */
+export type ProfileUpdate = ProfileUpdate_Serialize | ProfileUpdate_Deserialize;
+
+/**  Результат изменения профиля. */
+export type ProfileUpdate_Deserialize = {
+	/**  Профиль после изменения. */
+	profile: Profile_Deserialize,
+	/**  Изменились URL или метод входа: активную сессию нужно отключить. */
+	connectionChanged: boolean,
+};
+
+/**  Результат изменения профиля. */
+export type ProfileUpdate_Serialize = {
+	/**  Профиль после изменения. */
+	profile: Profile_Serialize,
+	/**  Изменились URL или метод входа: активную сессию нужно отключить. */
+	connectionChanged: boolean,
+};
+
+/**  Сохранённый профиль шлюза. */
+export type Profile_Deserialize = {
+	/**  Неизменяемый идентификатор (UUID). */
+	id: string,
+	/**  Отображаемое имя. */
+	name: string,
+	/**  URL шлюза (`https://` или `wss://`). */
+	url: string,
+	/**  Метод входа. */
+	authMethod: AuthMethod,
+	/**  Теги. */
+	tags: string[],
+	/**  Заметка. */
+	note?: string | null,
+	/**  Время создания (RFC 3339, UTC). */
+	createdAt: string,
+	/**  Время последнего изменения (RFC 3339, UTC). */
+	updatedAt: string,
+};
+
+/**  Сохранённый профиль шлюза. */
+export type Profile_Serialize = {
+	/**  Неизменяемый идентификатор (UUID). */
+	id: string,
+	/**  Отображаемое имя. */
+	name: string,
+	/**  URL шлюза (`https://` или `wss://`). */
+	url: string,
+	/**  Метод входа. */
+	authMethod: AuthMethod,
+	/**  Теги. */
+	tags: string[],
+	/**  Заметка. */
+	note: string | null,
+	/**  Время создания (RFC 3339, UTC). */
+	createdAt: string,
+	/**  Время последнего изменения (RFC 3339, UTC). */
+	updatedAt: string,
+};

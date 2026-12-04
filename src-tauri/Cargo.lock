@@ -1555,6 +1555,7 @@ version = "0.1.0"
 dependencies = [
  "hrg-core",
  "hrg-plugins",
+ "hrg-store",
  "serde",
  "serde_json",
  "specta",
@@ -1577,6 +1578,7 @@ dependencies = [
  "serde",
  "serde_json",
  "specta",
+ "url",
 ]
 
 [[package]]
@@ -1622,8 +1624,10 @@ dependencies = [
  "hrg-core",
  "refinery",
  "rusqlite",
+ "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "uuid",
 ]
 
 [[package]]

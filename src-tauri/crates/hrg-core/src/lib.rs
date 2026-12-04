@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 pub mod error;
+pub mod profile;
 
 pub use error::ErrorCode;
 

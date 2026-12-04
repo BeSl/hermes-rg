@@ -7,6 +7,10 @@
 
 #![forbid(unsafe_code)]
 
+mod profiles;
+
+pub use hrg_core::profile::ProfileUpdate;
+
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -29,12 +33,18 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 ///
 /// [`StoreError::Migration`], если имя встроенной миграции некорректно.
 pub fn migrations() -> Result<Vec<Migration>, StoreError> {
-    [("V1__initial", include_str!("../migrations/V1__initial.sql"))]
-        .into_iter()
-        .map(|(name, sql)| {
-            Migration::unapplied(name, sql).map_err(|e| StoreError::Migration(e.to_string()))
-        })
-        .collect()
+    [
+        ("V1__initial", include_str!("../migrations/V1__initial.sql")),
+        (
+            "V2__profiles",
+            include_str!("../migrations/V2__profiles.sql"),
+        ),
+    ]
+    .into_iter()
+    .map(|(name, sql)| {
+        Migration::unapplied(name, sql).map_err(|e| StoreError::Migration(e.to_string()))
+    })
+    .collect()
 }
 
 /// Ошибка хранилища.

@@ -5,10 +5,13 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
+use hrg_core::profile::{Profile, ProfileDraft, ProfileError, ProfileUpdate};
 use hrg_core::{AppInfo, ErrorCode};
 use hrg_plugins::protocol::{self, ProtocolConfig};
 use hrg_plugins::{Broker, BrokerError, Registry};
+use hrg_store::Store;
 use serde_json::Value;
 use specta_typescript::Typescript;
 use tauri::{Manager, State};
@@ -48,11 +51,105 @@ fn plugin_call(
         .map(|value: Value| value.to_string())
 }
 
+/// Файл базы данных в каталоге данных приложения (design.md D7).
+const DATABASE_FILE: &str = "hermes-rg.db";
+
+/// Локальное хранилище приложения.
+///
+/// Если базу не удалось открыть, команды возвращают `STORAGE_FAILED` с
+/// причиной, а приложение продолжает работу.
+#[derive(Debug)]
+pub struct AppStore(Mutex<Result<Store, String>>);
+
+impl AppStore {
+    /// Хранилище из результата открытия базы.
+    #[must_use]
+    pub fn new(store: Result<Store, String>) -> Self {
+        Self(Mutex::new(store))
+    }
+
+    fn with<T>(
+        &self,
+        f: impl FnOnce(&mut Store) -> Result<T, ProfileError>,
+    ) -> Result<T, ProfileError> {
+        let mut guard = self
+            .0
+            .lock()
+            .map_err(|_| ProfileError::storage("хранилище недоступно после сбоя"))?;
+        match guard.as_mut() {
+            Ok(store) => f(store),
+            Err(message) => Err(ProfileError::storage(message.clone())),
+        }
+    }
+}
+
+/// Список профилей шлюзов.
+#[tauri::command]
+#[specta::specta]
+fn profiles_list(store: State<'_, AppStore>) -> Result<Vec<Profile>, ProfileError> {
+    store.with(|s| s.list_profiles())
+}
+
+/// Создаёт профиль шлюза.
+#[tauri::command]
+#[specta::specta]
+fn profile_create(
+    store: State<'_, AppStore>,
+    draft: ProfileDraft,
+) -> Result<Profile, ProfileError> {
+    store.with(|s| s.create_profile(&draft))
+}
+
+/// Изменяет профиль шлюза.
+///
+/// `connectionChanged` в ответе означает, что изменились URL или метод входа.
+/// Подтверждение такого изменения при активной сессии — задача 4.4.
+#[tauri::command]
+#[specta::specta]
+fn profile_update(
+    store: State<'_, AppStore>,
+    id: String,
+    draft: ProfileDraft,
+) -> Result<ProfileUpdate, ProfileError> {
+    store.with(|s| s.update_profile(&id, &draft))
+}
+
+/// Удаляет профиль шлюза. UI вызывает команду после подтверждения оператора;
+/// удаление секретов и запись аудита — задача 4.2.
+#[tauri::command]
+#[specta::specta]
+fn profile_delete(store: State<'_, AppStore>, id: String) -> Result<Profile, ProfileError> {
+    store.with(|s| s.delete_profile(&id))
+}
+
+/// ID активного профиля.
+#[tauri::command]
+#[specta::specta]
+fn profile_active(store: State<'_, AppStore>) -> Result<Option<String>, ProfileError> {
+    store.with(|s| s.active_profile_id())
+}
+
+/// Выбирает активный профиль (`null` — снять выбор).
+#[tauri::command]
+#[specta::specta]
+fn profile_set_active(store: State<'_, AppStore>, id: Option<String>) -> Result<(), ProfileError> {
+    store.with(|s| s.set_active_profile(id.as_deref()))
+}
+
 /// Набор IPC-команд, общий для запуска приложения и генерации привязок.
 #[must_use]
 pub fn specta_builder() -> Builder<tauri::Wry> {
     Builder::<tauri::Wry>::new()
-        .commands(collect_commands![app_info, plugin_call])
+        .commands(collect_commands![
+            app_info,
+            plugin_call,
+            profiles_list,
+            profile_create,
+            profile_update,
+            profile_delete,
+            profile_active,
+            profile_set_active,
+        ])
         // Единый перечень кодов ошибок (design.md D14) и признак `retryable`
         // для UI: тип `ErrorCode` и константа `ERROR_CODE_RETRYABLE`.
         .typ::<ErrorCode>()
@@ -156,6 +253,15 @@ pub fn run() {
         .setup(move |app| {
             builder.mount_events(app);
             let host = PluginHost::new(app)?;
+            let store = app
+                .path()
+                .app_local_data_dir()
+                .map_err(|e| e.to_string())
+                .and_then(|dir| {
+                    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+                    Store::open(dir.join(DATABASE_FILE)).map_err(|e| e.to_string())
+                });
+            app.manage(AppStore::new(store));
             app.manage(host);
             Ok(())
         })

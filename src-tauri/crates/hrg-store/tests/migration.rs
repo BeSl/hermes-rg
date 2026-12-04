@@ -78,7 +78,13 @@ fn app_migrations_create_writable_store() {
     let path = dir.path().join("hermes-rg.db");
     let mut store = Store::open(&path).expect("база открыта");
     assert!(!store.is_read_only());
-    assert_eq!(store.schema_version().expect("версия"), Some(1));
+    let latest = hrg_store::migrations()
+        .expect("миграции")
+        .iter()
+        .map(|m| i64::from(m.version()))
+        .max();
+    assert_eq!(store.schema_version().expect("версия"), latest);
+    assert_eq!(latest, Some(2));
     store
         .writer()
         .expect("запись разрешена")
