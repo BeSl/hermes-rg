@@ -7,7 +7,9 @@ context: |
 
   Project: Hermes RG — desktop-клиент удалённого шлюза Hermes.
   Stack: Rust + Tauri 2 (core, src-tauri/crates/*), React 19 + TypeScript strict (src/),
-  Glisse (Liquid Glass) только для оболочки, SQLite, OS keychain для секретов.
+  Glisse (Liquid Glass) только для оболочки, SQLite, Windows Credential Manager для секретов.
+  Platform: только Windows 10 (21H2+) / 11 x64 в MVP. Auth: корпоративный SSO (OIDC) — основной.
+  Limits: до 5 одновременных сессий со шлюзами.
   Security invariants: секреты никогда не попадают в UI, плагины, логи и диагностику;
   плагины изолированы и обращаются к хосту только через брокер возможностей в Rust;
   произвольные shell-команды и нативный код плагинов запрещены.

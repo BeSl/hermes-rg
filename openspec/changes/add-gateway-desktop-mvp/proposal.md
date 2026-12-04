@@ -40,7 +40,8 @@ Hermes Desktop несёт много исторического функцион
 ## Impact
 
 - Новый репозиторий `BeSl/hermes-rg`: `src-tauri/` (Rust core), `src/` (React UI), `contracts/` (схемы gateway API), `plugins/` (SDK и пример плагина), `tools/mock-gateway/`.
-- Внешние зависимости: Tauri 2, Rust toolchain (stable), Node.js ≥ 22.20, pnpm, библиотека UI Glisse, системные хранилища секретов (Windows Credential Manager, macOS Keychain, Secret Service).
+- Внешние зависимости: Tauri 2, Rust toolchain (stable), Node.js ≥ 22.20, pnpm, библиотека UI Glisse, Windows Credential Manager, WebView2 Runtime, корпоративный IdP (OIDC) для SSO.
+- Платформа первого релиза — только Windows 10 (21H2+) / 11 x64; macOS и Linux вне объёма MVP.
 - Требуется согласование с командой шлюза: версионированный контракт API, поддержка cursor/sequence в потоке событий и idempotency key для команд.
 - Существующий Hermes Desktop не меняется; на пилоте оба приложения используются параллельно.
 - Макеты дизайна хранятся в `docs/design/` и являются входом для `app-shell`.

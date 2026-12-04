@@ -32,5 +32,6 @@ npx @fission-ai/openspec@2.3.0 validate add-gateway-desktop-mvp --strict
 
 ## Требования к окружению (для разработки)
 
+- Целевая платформа: Windows 10 (21H2+) / 11 x64.
 - Rust stable (MSRV фиксируется в задаче 1.2), Node.js ≥ 22.20, pnpm.
-- Windows: WebView2 Runtime, MSVC Build Tools. macOS: Xcode CLT. Linux: зависимости Tauri 2 (WebKitGTK 4.1).
+- WebView2 Runtime, Visual Studio 2022 Build Tools (MSVC + Windows SDK).
