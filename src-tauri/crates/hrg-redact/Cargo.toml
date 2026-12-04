@@ -1,0 +1,13 @@
+[package]
+name = "hrg-redact"
+description = "Обезличивание данных по allowlist и шаблонам секретов"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

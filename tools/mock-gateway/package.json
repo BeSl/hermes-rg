@@ -1,0 +1,7 @@
+{
+  "name": "@hermes-rg/mock-gateway",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Мок шлюза Hermes (REST/WSS) для разработки и e2e-тестов. Заготовка.",
+  "type": "module"
+}

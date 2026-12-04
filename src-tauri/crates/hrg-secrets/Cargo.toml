@@ -1,0 +1,13 @@
+[package]
+name = "hrg-secrets"
+description = "Хранение секретов в Windows Credential Manager с зашифрованным fallback (design.md D6)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

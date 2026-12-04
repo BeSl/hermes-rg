@@ -1,0 +1,9 @@
+{
+  "name": "@hermes-rg/plugin-sdk",
+  "private": true,
+  "version": "0.1.0",
+  "description": "SDK для плагинов Hermes RG (Plugin API v1). Заготовка: реализация — в задачах change add-gateway-desktop-mvp.",
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts"
+}

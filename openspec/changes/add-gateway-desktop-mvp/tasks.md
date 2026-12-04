@@ -2,11 +2,11 @@
 
 ## 1. Каркас репозитория и технические прототипы
 
-- [ ] 1.1 Создать структуру монорепозитория по design.md D1 (`src-tauri/crates/*`, `src/`, `packages/plugin-sdk/`, `plugins/sample-audit/`, `contracts/`, `tools/mock-gateway/`, `docs/`) и проверить, что `cargo metadata` и `pnpm -r list` видят все пакеты
+- [x] 1.1 Создать структуру монорепозитория по design.md D1 (`src-tauri/crates/*`, `src/`, `packages/plugin-sdk/`, `plugins/sample-audit/`, `contracts/`, `tools/mock-gateway/`, `docs/`) и проверить, что `cargo metadata` и `pnpm -r list` видят все пакеты
 - [ ] 1.2 Инициализировать Tauri 2 + React 19 + TypeScript strict + Vite; проверить, что `pnpm tauri dev` открывает пустое окно в Windows
-- [ ] 1.3 Настроить линтеры и форматтеры (`rustfmt`, `clippy -D warnings`, ESLint, Prettier) и проверить, что `pnpm lint` и `cargo clippy` проходят без ошибок
+- [x] 1.3 Настроить линтеры и форматтеры (`rustfmt`, `clippy -D warnings`, ESLint, Prettier) и проверить, что `pnpm lint` и `cargo clippy` проходят без ошибок
 - [ ] 1.4 Настроить CI в GitHub Actions на `windows-latest` (lint, `cargo test`, `pnpm test`, сборка MSI) и проверить зелёный прогон на `main`
-- [ ] 1.5 Подключить `tauri-specta`, сгенерировать TS-типы для тестовой команды `app_info` и проверить, что CI падает при рассинхронизации сгенерированных типов
+- [x] 1.5 Подключить `tauri-specta`, сгенерировать TS-типы для тестовой команды `app_info` и проверить, что CI падает при рассинхронизации сгенерированных типов
 - [ ] 1.6 Прототип изоляции плагина (D8): iframe `sandbox="allow-scripts"` + `hrgplugin://` + `MessageChannel` + проверка в Rust; тестом подтвердить, что подмена `pluginId` и доступ к `__TAURI__` из iframe невозможны; итог зафиксировать в `docs/adr/0001-plugin-isolation.md`
 - [ ] 1.7 Прототип Glisse в WebView2 на Windows 10 и 11: проверить версию пакета и API, замерить время кадра на слабой машине и в сеансе RDP, зафиксировать правила выбора режима эффектов в `docs/adr/0002-glass-effects.md`
 

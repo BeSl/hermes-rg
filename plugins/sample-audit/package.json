@@ -1,0 +1,10 @@
+{
+  "name": "@hermes-rg/plugin-sample-audit",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Пример плагина аудита для Hermes RG. Заготовка.",
+  "type": "module",
+  "dependencies": {
+    "@hermes-rg/plugin-sdk": "workspace:*"
+  }
+}

@@ -1,0 +1,66 @@
+[workspace]
+members = [".", "crates/*"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "LicenseRef-Proprietary"
+publish = false
+
+[workspace.dependencies]
+hrg-core = { path = "crates/hrg-core" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+# tauri-specta 2.0.0-rc.29 требует ровно эту версию specta.
+specta = { version = "=2.0.0-rc.28", features = ["derive"] }
+specta-typescript = "=0.0.15"
+tauri-specta = { version = "=2.0.0-rc.29", features = ["derive", "typescript"] }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "warn"
+todo = "warn"
+unwrap_used = "warn"
+
+[package]
+name = "hermes-rg"
+description = "Hermes RG — desktop-клиент удалённого шлюза Hermes"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+default-run = "hermes-rg"
+
+[lib]
+# Отдельное имя библиотеки, чтобы не конфликтовать с бинарником на Windows.
+name = "hermes_rg_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.8.0", features = [] }
+
+[dependencies]
+hrg-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+specta.workspace = true
+specta-typescript.workspace = true
+tauri = { version = "2.13.0", features = [] }
+tauri-specta.workspace = true
+
+[lints]
+workspace = true
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true

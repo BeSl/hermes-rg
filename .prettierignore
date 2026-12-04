@@ -1,0 +1,9 @@
+dist/
+node_modules/
+src-tauri/target/
+src-tauri/gen/
+src/bindings.ts
+pnpm-lock.yaml
+openspec/
+.agents/
+docs/plan/
