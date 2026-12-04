@@ -333,3 +333,106 @@ describe("GatewaysScreen: удаление", () => {
     expect(rows()).toEqual(["Prod EU", "Prod US", "Stage"]);
   });
 });
+
+describe("GatewaysScreen: смена подключения при активной сессии (задача 4.4)", () => {
+  const connected = (id: string): SessionState => (id === "p1" ? "connected" : "disconnected");
+
+  async function editUrl(statusOf: (id: string) => SessionState, onDisconnect = vi.fn()) {
+    render(<GatewaysScreen statusOf={statusOf} onDisconnect={onDisconnect} />);
+    await screen.findByRole("table");
+    fireEvent.click(screen.getByRole("button", { name: "Изменить Prod EU" }));
+    change("URL", "https://gw-eu2.example.com");
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+    return onDisconnect;
+  }
+
+  it("подтверждение отключает сессию и сохраняет новый URL", async () => {
+    const updated = { ...prod, url: "https://gw-eu2.example.com" };
+    mocks.profileUpdate.mockResolvedValue({ profile: updated, connectionChanged: true });
+    const onDisconnect = vi.fn().mockResolvedValue(undefined);
+    await editUrl(connected, onDisconnect);
+
+    const dialog = await screen.findByRole("alertdialog", {
+      name: "Отключить «Prod EU» и сохранить изменения?",
+    });
+    expect(within(dialog).getByRole("button", { name: "Отмена" })).toHaveFocus();
+    expect(mocks.profileUpdate).not.toHaveBeenCalled();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Отключить и сохранить" }));
+    await waitFor(() =>
+      expect(mocks.profileUpdate).toHaveBeenCalledWith(
+        "p1",
+        expect.objectContaining({ url: "https://gw-eu2.example.com" }),
+      ),
+    );
+    await waitFor(() => expect(onDisconnect).toHaveBeenCalledWith("p1"));
+    await waitFor(() => expect(screen.queryByRole("form")).not.toBeInTheDocument());
+    expect(screen.getByText("https://gw-eu2.example.com")).toBeInTheDocument();
+    expect(screen.getByText("Шлюз «Prod EU» сохранён, сессия отключена")).toBeInTheDocument();
+  });
+
+  it("отказ от подтверждения оставляет профиль и сессию без изменений", async () => {
+    const onDisconnect = await editUrl(connected);
+    const dialog = await screen.findByRole("alertdialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Отмена" }));
+
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+    expect(mocks.profileUpdate).not.toHaveBeenCalled();
+    expect(onDisconnect).not.toHaveBeenCalled();
+    // Форма остаётся открытой с введённым значением, список не изменён.
+    expect(screen.getByLabelText("URL")).toHaveValue("https://gw-eu2.example.com");
+    expect(screen.getByRole("button", { name: "Сохранить" })).toBeEnabled();
+    expect(screen.getByText("https://gw-eu.example.com")).toBeInTheDocument();
+  });
+
+  it("смена метода входа тоже требует подтверждения", async () => {
+    render(<GatewaysScreen statusOf={connected} />);
+    await screen.findByRole("table");
+    fireEvent.click(screen.getByRole("button", { name: "Изменить Prod EU" }));
+    change("Метод входа", "mtls");
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+    expect(await screen.findByRole("alertdialog")).toBeInTheDocument();
+  });
+
+  it("изменение имени и тегов при активной сессии не требует подтверждения", async () => {
+    const updated = { ...prod, name: "Prod EU-1" };
+    mocks.profileUpdate.mockResolvedValue({ profile: updated, connectionChanged: false });
+    const onDisconnect = vi.fn();
+    render(<GatewaysScreen statusOf={connected} onDisconnect={onDisconnect} />);
+    await screen.findByRole("table");
+    fireEvent.click(screen.getByRole("button", { name: "Изменить Prod EU" }));
+    change("Имя", "Prod EU-1");
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+
+    await waitFor(() => expect(mocks.profileUpdate).toHaveBeenCalled());
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(onDisconnect).not.toHaveBeenCalled();
+  });
+
+  it("без активной сессии смена URL не требует подтверждения", async () => {
+    mocks.profileUpdate.mockResolvedValue({
+      profile: { ...prod, url: "https://gw-eu2.example.com" },
+      connectionChanged: true,
+    });
+    const onDisconnect = await editUrl(() => "disconnected");
+    await waitFor(() => expect(mocks.profileUpdate).toHaveBeenCalled());
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(onDisconnect).not.toHaveBeenCalled();
+  });
+
+  it("ошибка отключения показывается, профиль сохранён", async () => {
+    mocks.profileUpdate.mockResolvedValue({
+      profile: { ...prod, url: "https://gw-eu2.example.com" },
+      connectionChanged: true,
+    });
+    const onDisconnect = vi.fn().mockRejectedValue({ code: "INTERNAL", message: "сбой" });
+    await editUrl(connected, onDisconnect);
+    fireEvent.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", {
+        name: "Отключить и сохранить",
+      }),
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent("сессию не удалось отключить: сбой");
+    expect(screen.getByText("https://gw-eu2.example.com")).toBeInTheDocument();
+  });
+});

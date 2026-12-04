@@ -3,6 +3,9 @@ import { describe, expect, it } from "vitest";
 import { toDraft } from "./ProfileForm";
 import {
   EMPTY_FILTER,
+  SESSION_STATES,
+  changesConnection,
+  hasActiveSession,
   filterProfiles,
   isFilterActive,
   isProfileError,
@@ -60,5 +63,25 @@ describe("profiles model", () => {
     expect(
       toDraft({ name: "A", url: "https://a", authMethod: "mtls", tags: "x, ,y", note: "  " }),
     ).toEqual({ name: "A", url: "https://a", authMethod: "mtls", tags: ["x", "y"], note: null });
+  });
+});
+
+describe("смена подключения", () => {
+  const base = list[1] as Profile;
+  const draft = { name: base.name, url: base.url, authMethod: base.authMethod, tags: base.tags };
+
+  it("определяет смену URL или метода входа", () => {
+    expect(changesConnection(base, draft)).toBe(false);
+    expect(changesConnection(base, { ...draft, url: ` ${base.url} ` })).toBe(false);
+    expect(changesConnection(base, { ...draft, url: "https://other.example.com" })).toBe(true);
+    expect(changesConnection(base, { ...draft, authMethod: "oidc" })).toBe(true);
+    expect(changesConnection(base, { ...draft, name: "Другое" })).toBe(false);
+  });
+
+  it("активной считается открытая или открывающаяся сессия", () => {
+    for (const state of SESSION_STATES) {
+      const expected = !["disconnected", "failed", "incompatible"].includes(state);
+      expect(hasActiveSession(state), state).toBe(expected);
+    }
   });
 });

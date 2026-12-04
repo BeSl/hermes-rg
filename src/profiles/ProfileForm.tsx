@@ -44,8 +44,11 @@ export function toDraft(values: Values): ProfileDraft_Deserialize {
 export type ProfileFormProps = {
   /** Изменяемый профиль; без него форма создаёт новый. */
   profile?: Profile | undefined;
-  /** Сохраняет черновик; отказ с `ProfileError` показывается в форме. */
-  onSave: (draft: ProfileDraft_Deserialize) => Promise<void>;
+  /**
+   * Сохраняет черновик. `false` — оператор отказался от сохранения, форма
+   * остаётся открытой; отказ с `ProfileError` показывается в форме.
+   */
+  onSave: (draft: ProfileDraft_Deserialize) => Promise<boolean>;
   onCancel: () => void;
 };
 
@@ -107,7 +110,7 @@ export function ProfileForm({ profile, onSave, onCancel }: ProfileFormProps) {
     setSaving(true);
     setFormError(null);
     try {
-      await onSave(toDraft(values));
+      if (!(await onSave(toDraft(values)))) setSaving(false);
     } catch (error) {
       if (isProfileError(error) && error.fields.length > 0) {
         setFieldErrors(error.fields);

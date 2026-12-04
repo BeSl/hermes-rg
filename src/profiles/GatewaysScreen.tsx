@@ -1,9 +1,11 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 
 import { commands, type ProfileDraft_Deserialize } from "../bindings";
 import {
   AUTH_METHOD_LABELS,
   EMPTY_FILTER,
+  changesConnection,
+  hasActiveSession,
   SESSION_STATES,
   SESSION_STATE_LABELS,
   errorMessage,
@@ -15,6 +17,7 @@ import {
   type ProfileFilter,
   type SessionState,
 } from "./model";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { ProfileForm } from "./ProfileForm";
 
 type Load = { kind: "loading" } | { kind: "ready" } | { kind: "error"; message: string };
@@ -23,14 +26,23 @@ type Editing = { mode: "create" } | { mode: "edit"; profile: Profile } | null;
 
 /** Пока нет сессий (группа задач 5), все профили не подключены. */
 const allDisconnected = (): SessionState => "disconnected";
+const noSession = async (): Promise<void> => {};
+
+/** Ожидание решения оператора о смене URL или метода входа. */
+type ConnectionConfirm = { profile: Profile; resolve: (confirmed: boolean) => void };
 
 export type GatewaysScreenProps = {
   /** Состояние сессии профиля. */
   statusOf?: (profileId: string) => SessionState;
+  /** Отключает сессию профиля (действие «Отключить», spec `gateway-session`). */
+  onDisconnect?: (profileId: string) => Promise<void>;
 };
 
 /** Экран «Шлюзы»: список профилей, поиск, фильтры и форма (spec `gateway-profiles`). */
-export function GatewaysScreen({ statusOf = allDisconnected }: GatewaysScreenProps) {
+export function GatewaysScreen({
+  statusOf = allDisconnected,
+  onDisconnect = noSession,
+}: GatewaysScreenProps) {
   const id = useId();
   const [load, setLoad] = useState<Load>({ kind: "loading" });
   const [attempt, setAttempt] = useState(0);
@@ -39,6 +51,7 @@ export function GatewaysScreen({ statusOf = allDisconnected }: GatewaysScreenPro
   const [filter, setFilter] = useState<ProfileFilter>(EMPTY_FILTER);
   const [editing, setEditing] = useState<Editing>(null);
   const [deleting, setDeleting] = useState<Profile | null>(null);
+  const [connectionConfirm, setConnectionConfirm] = useState<ConnectionConfirm | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
 
@@ -71,12 +84,44 @@ export function GatewaysScreen({ statusOf = allDisconnected }: GatewaysScreenPro
     setAttempt((n) => n + 1);
   }
 
-  async function save(draft: ProfileDraft_Deserialize) {
+  /** Спрашивает оператора, отключить ли сессию ради смены URL или метода входа. */
+  function confirmConnectionChange(profile: Profile): Promise<boolean> {
+    return new Promise((resolve) => {
+      setConnectionConfirm({
+        profile,
+        resolve: (confirmed) => {
+          setConnectionConfirm(null);
+          resolve(confirmed);
+        },
+      });
+    });
+  }
+
+  async function save(draft: ProfileDraft_Deserialize): Promise<boolean> {
     if (editing?.mode === "edit") {
-      // Подтверждение смены URL/метода входа при активной сессии — задача 4.4.
-      const { profile } = await commands.profileUpdate(editing.profile.id, draft);
+      const before = editing.profile;
+      const hadSession = hasActiveSession(statusOf(before.id));
+      // spec `gateway-profiles`: смена URL или метода входа при активной сессии
+      // требует подтверждения; при отказе профиль и сессия не меняются.
+      if (hadSession && changesConnection(before, draft)) {
+        if (!(await confirmConnectionChange(before))) return false;
+      }
+      const { profile, connectionChanged } = await commands.profileUpdate(before.id, draft);
       setProfiles((prev) => sortProfiles(prev.map((p) => (p.id === profile.id ? profile : p))));
-      setNotice(`Шлюз «${profile.name}» сохранён`);
+      if (hadSession && connectionChanged) {
+        try {
+          await onDisconnect(profile.id);
+          setNotice(`Шлюз «${profile.name}» сохранён, сессия отключена`);
+        } catch (error) {
+          setActionError(
+            `Шлюз «${profile.name}» сохранён, но сессию не удалось отключить: ${errorMessage(error)}`,
+          );
+          setEditing(null);
+          return true;
+        }
+      } else {
+        setNotice(`Шлюз «${profile.name}» сохранён`);
+      }
     } else {
       const profile = await commands.profileCreate(draft);
       setProfiles((prev) => sortProfiles([...prev, profile]));
@@ -84,6 +129,7 @@ export function GatewaysScreen({ statusOf = allDisconnected }: GatewaysScreenPro
     }
     setActionError(null);
     setEditing(null);
+    return true;
   }
 
   async function remove(profile: Profile) {
@@ -293,66 +339,29 @@ export function GatewaysScreen({ statusOf = allDisconnected }: GatewaysScreenPro
       )}
 
       {deleting && (
-        <ConfirmDelete
-          profile={deleting}
+        <ConfirmDialog
+          title={`Удалить шлюз «${deleting.name}»?`}
+          confirmLabel="Удалить"
+          danger
           onConfirm={() => remove(deleting)}
           onCancel={() => setDeleting(null)}
-        />
-      )}
-    </section>
-  );
-}
-
-type ConfirmDeleteProps = {
-  profile: Profile;
-  onConfirm: () => Promise<void>;
-  onCancel: () => void;
-};
-
-/** Явное подтверждение удаления (spec `gateway-profiles`, «Удаление профиля»). */
-function ConfirmDelete({ profile, onConfirm, onCancel }: ConfirmDeleteProps) {
-  const id = useId();
-  const cancelRef = useRef<HTMLButtonElement>(null);
-  const [busy, setBusy] = useState(false);
-
-  useEffect(() => {
-    cancelRef.current?.focus();
-  }, []);
-
-  return (
-    <div className="dialog-backdrop">
-      <div
-        className="dialog"
-        role="alertdialog"
-        aria-modal="true"
-        aria-labelledby={`${id}-title`}
-        aria-describedby={`${id}-desc`}
-        onKeyDown={(e) => {
-          if (e.key === "Escape" && !busy) onCancel();
-        }}
-      >
-        <h3 id={`${id}-title`}>Удалить шлюз «{profile.name}»?</h3>
-        <p id={`${id}-desc`}>
+        >
           Профиль и сохранённые для него учётные данные будут удалены из хранилища ОС. Действие
           нельзя отменить.
-        </p>
-        <div className="dialog__actions">
-          <button ref={cancelRef} type="button" disabled={busy} onClick={onCancel}>
-            Отмена
-          </button>
-          <button
-            type="button"
-            className="danger"
-            disabled={busy}
-            onClick={() => {
-              setBusy(true);
-              void onConfirm();
-            }}
-          >
-            Удалить
-          </button>
-        </div>
-      </div>
-    </div>
+        </ConfirmDialog>
+      )}
+
+      {connectionConfirm && (
+        <ConfirmDialog
+          title={`Отключить «${connectionConfirm.profile.name}» и сохранить изменения?`}
+          confirmLabel="Отключить и сохранить"
+          onConfirm={() => connectionConfirm.resolve(true)}
+          onCancel={() => connectionConfirm.resolve(false)}
+        >
+          Изменились URL или метод входа. Текущая сессия с шлюзом будет отключена, профиль
+          сохранится со статусом «Не подключён». Учётные данные не удаляются.
+        </ConfirmDialog>
+      )}
+    </section>
   );
 }

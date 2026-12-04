@@ -1,4 +1,9 @@
-import type { AuthMethod, ProfileError, Profile_Serialize } from "../bindings";
+import type {
+  AuthMethod,
+  ProfileDraft_Deserialize,
+  ProfileError,
+  Profile_Serialize,
+} from "../bindings";
 
 /** Профиль шлюза в том виде, в каком его возвращают команды. */
 export type Profile = Profile_Serialize;
@@ -38,6 +43,19 @@ export const SESSION_STATE_LABELS: Record<SessionState, string> = {
   incompatible: "Несовместимая версия",
   failed: "Ошибка",
 };
+
+/**
+ * У профиля есть сессия со шлюзом (открыта или открывается). Смена URL или
+ * метода входа такую сессию отключает (spec `gateway-profiles`, «Редактирование»).
+ */
+export function hasActiveSession(state: SessionState): boolean {
+  return state !== "disconnected" && state !== "failed" && state !== "incompatible";
+}
+
+/** Черновик меняет URL или метод входа профиля. */
+export function changesConnection(profile: Profile, draft: ProfileDraft_Deserialize): boolean {
+  return draft.url.trim() !== profile.url || draft.authMethod !== profile.authMethod;
+}
 
 export const AUTH_METHODS: readonly AuthMethod[] = ["token", "oidc", "mtls"];
 
