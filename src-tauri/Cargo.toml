@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "crates/*"]
+members = [".", "crates/*", "../tools/mock-gateway"]
 resolver = "3"
 
 [workspace.package]
@@ -59,6 +59,11 @@ tauri-specta.workspace = true
 
 [lints]
 workspace = true
+
+# cl.exe падает с D8050 на флаге -Z7 при сборке C-кода ring (mock-gateway, TLS).
+# Без debug-информации cc-rs не передаёт -Z7.
+[profile.dev.package.ring]
+debug = false
 
 [profile.release]
 codegen-units = 1

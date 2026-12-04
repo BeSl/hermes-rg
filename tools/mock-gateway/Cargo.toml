@@ -1,0 +1,37 @@
+[package]
+name = "mock-gateway"
+description = "Mock-шлюз Hermes (REST/WSS) с режимами сбоев для разработки и тестов"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+# Крейт лежит вне src-tauri, но входит в его workspace (общие lock, lints, CI).
+workspace = "../../src-tauri"
+
+[[bin]]
+name = "mock-gateway"
+path = "src/main.rs"
+
+[dependencies]
+axum = { version = "0.8.9", features = ["ws"] }
+futures-util = { version = "0.3.34", default-features = false, features = ["std", "sink"] }
+hrg-core.workspace = true
+# Без HTTP-резолвера: схемы команд локальные, а TLS-провайдер aws-lc не нужен.
+jsonschema = { version = "0.64.1", default-features = false }
+rcgen = "0.14.10"
+serde.workspace = true
+serde_json.workspace = true
+time = { version = "0.3.55", features = ["formatting"] }
+tokio = { version = "1.54.1", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+# Провайдер ring: aws-lc на Windows требует CMake и NASM.
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["logging", "ring", "tls12"] }
+uuid = { version = "1.29.3", features = ["v4"] }
+
+[dev-dependencies]
+reqwest = { version = "0.13.5", default-features = false, features = ["json"] }
+serde_norway = "0.9.42"
+tokio-tungstenite = "0.30.0"
+
+[lints]
+workspace = true
