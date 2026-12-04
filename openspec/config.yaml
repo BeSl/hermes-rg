@@ -1,0 +1,36 @@
+schema: spec-driven
+
+context: |
+  Language: ru
+  All artifacts must be written in ru.
+  Keep OpenSpec structural headings and SHALL/MUST keywords in English.
+
+  Project: Hermes RG — desktop-клиент удалённого шлюза Hermes.
+  Stack: Rust + Tauri 2 (core, src-tauri/crates/*), React 19 + TypeScript strict (src/),
+  Glisse (Liquid Glass) только для оболочки, SQLite, OS keychain для секретов.
+  Security invariants: секреты никогда не попадают в UI, плагины, логи и диагностику;
+  плагины изолированы и обращаются к хосту только через брокер возможностей в Rust;
+  произвольные shell-команды и нативный код плагинов запрещены.
+  Source docs: docs/plan/, docs/design/, docs/adr/.
+
+rules:
+  proposal:
+    - Всегда явно перечислять, что вне объёма change
+  specs:
+    - Сценарии должны быть проверяемы автоматическим тестом или явной ручной проверкой
+    - Коды ошибок указывать машиночитаемыми идентификаторами в UPPER_SNAKE_CASE
+  tasks:
+    - Каждая задача содержит способ проверки
+    - Тесты и документация входят в ту же группу, что и реализация
+
+# Per-operation guidance (optional)
+# Add advisory guidance for how apply and archive work should be conducted.
+# This is separate from artifact rules above.
+# Example:
+#   operations:
+#     apply:
+#       guidance:
+#         - Keep test summaries concise
+#     archive:
+#       guidance:
+#         - Summarize the archive outcome before finishing
