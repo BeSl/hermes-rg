@@ -28,4 +28,14 @@ export default tseslint.config(
       "no-new-func": "error",
     },
   },
+  {
+    // Плагины-прототипы: классические скрипты в sandbox-iframe (ADR 0001).
+    files: ["plugins/**/*.js"],
+    languageOptions: { globals: globals.browser, sourceType: "script" },
+    rules: {
+      "no-eval": "error",
+      "no-implied-eval": "error",
+      "no-new-func": "error",
+    },
+  },
 );

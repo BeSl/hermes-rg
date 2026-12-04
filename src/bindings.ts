@@ -9,6 +9,15 @@ import type { InvokeOptions } from "@tauri-apps/api/core";
 export const commands = {
 	/**  Сведения о приложении для экрана «О программе» и диагностики. */
 	appInfo: (options?: InvokeOptions) => __TAURI_INVOKE<AppInfo>("app_info", undefined, options),
+	/**
+	 *  Вызов Plugin API от плагина (design.md D8, ADR 0001).
+	 * 
+	 *  `plugin_id` — ID, который хост знает по `MessagePort` плагина, а не из сообщения.
+	 *  `message` — тело сообщения плагина как есть (JSON-текст).
+	 *  Результат — JSON-текст: хост передаёт его плагину без разбора, а числа
+	 *  произвольной разрядности не теряют точность при экспорте типов в TS.
+	 */
+	pluginCall: (pluginId: string, message: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("plugin_call", { pluginId, message }, options),
 };
 
 /* Types */
@@ -23,3 +32,24 @@ export type AppInfo = {
 	/**  Максимум одновременных сессий со шлюзами. */
 	maxSessions: number,
 };
+
+/**  Отказ брокера. */
+export type BrokerError = {
+	/**  Код отказа. */
+	code: BrokerErrorCode,
+	/**  Пояснение для журнала (не для показа пользователю). */
+	message: string,
+};
+
+/**  Код отказа брокера (подмножество `ErrorCode` из design.md D14). */
+export type BrokerErrorCode = 
+/**  Плагин не установлен или отключён. */
+"PLUGIN_NOT_FOUND" | 
+/**  Сообщение не соответствует протоколу. */
+"PLUGIN_MESSAGE_INVALID" | 
+/**  В сообщении указан ID плагина: попытка подмены. */
+"PLUGIN_ID_SPOOFED" | 
+/**  Метод не существует. */
+"PLUGIN_METHOD_UNKNOWN" | 
+/**  У плагина нет нужного разрешения. */
+"CAPABILITY_DENIED";

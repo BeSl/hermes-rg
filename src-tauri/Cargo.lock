@@ -1190,6 +1190,7 @@ name = "hermes-rg"
 version = "0.1.0"
 dependencies = [
  "hrg-core",
+ "hrg-plugins",
  "serde",
  "serde_json",
  "specta",
@@ -1221,6 +1222,11 @@ version = "0.1.0"
 [[package]]
 name = "hrg-plugins"
 version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "specta",
+]
 
 [[package]]
 name = "hrg-redact"

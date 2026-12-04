@@ -28,7 +28,7 @@
         "style-src": "'self' 'unsafe-inline'",
         "img-src": "'self' data: asset: http://asset.localhost",
         "connect-src": "'self' ipc: http://ipc.localhost",
-        "frame-src": "'none'",
+        "frame-src": "http://hrgplugin.localhost hrgplugin:",
         "object-src": "'none'",
         "base-uri": "'self'",
         "form-action": "'none'"

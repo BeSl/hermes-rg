@@ -22,3 +22,16 @@ body {
 .app dd {
   margin: 0;
 }
+
+.plugin-lab__frames {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+  gap: 12px;
+}
+
+.plugin-lab__frames iframe {
+  width: 100%;
+  height: 360px;
+  border: 1px solid color-mix(in srgb, currentColor 25%, transparent);
+  border-radius: 6px;
+}
