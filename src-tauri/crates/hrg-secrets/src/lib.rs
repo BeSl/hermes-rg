@@ -12,6 +12,10 @@
 
 #![forbid(unsafe_code)]
 
+mod memory;
+
+pub use memory::SessionSecrets;
+
 use std::fmt;
 use std::fs;
 use std::io::{self, Write};
@@ -22,7 +26,7 @@ use chacha20poly1305::aead::{Aead, OsRng, Payload};
 use chacha20poly1305::{AeadCore, Key, KeyInit, XChaCha20Poly1305, XNonce};
 use hrg_core::ErrorCode;
 use keyring_core::CredentialStore;
-pub use secrecy::{ExposeSecret, SecretSlice};
+pub use secrecy::{ExposeSecret, SecretSlice, SecretString};
 use zeroize::{Zeroize, Zeroizing};
 
 /// Имя сервиса записей Hermes RG в хранилище ОС.
@@ -179,6 +183,12 @@ impl SecretKey {
             profile: profile.to_owned(),
             name: name.to_owned(),
         })
+    }
+
+    /// Профиль, которому принадлежит секрет.
+    #[must_use]
+    pub fn profile(&self) -> &str {
+        &self.profile
     }
 
     /// Имя записи в хранилище ОС.
