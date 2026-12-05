@@ -222,6 +222,12 @@ pub trait GatewayAdapter: Send + Sync + fmt::Debug {
     /// `COMMAND_NOT_CANCELLABLE`, `NOT_FOUND`, сеть.
     async fn cancel(&self, execution_id: &str) -> Result<Execution>;
 
+    /// Открывает поток событий без подписок (heartbeat работает сразу).
+    ///
+    /// # Errors
+    /// Ошибки входа, сеть, TLS.
+    async fn open_stream(&self) -> Result<Box<dyn EventStream>>;
+
     /// Открывает поток событий и подписывается на темы.
     ///
     /// # Errors

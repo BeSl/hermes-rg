@@ -129,6 +129,9 @@ pub enum SessionEvent {
         code: ErrorCode,
         /// Понятный текст причины.
         message: String,
+        /// Задержка до следующей попытки, мс; учитывается, только если
+        /// ошибка ведёт в `reconnecting`.
+        retry_delay_ms: u64,
     },
     /// Задержка heartbeat выше порога шлюза.
     LatencyHigh,
@@ -141,6 +144,9 @@ pub enum SessionEvent {
         code: ErrorCode,
         /// Понятный текст причины.
         message: String,
+        /// Задержка до следующей попытки, мс; учитывается, только если
+        /// ошибка ведёт в `reconnecting`.
+        retry_delay_ms: u64,
     },
     /// Началась очередная попытка переподключения (по таймеру или по
     /// кнопке «Повторить сейчас»).
@@ -214,6 +220,8 @@ pub struct SessionSnapshot {
     pub gateway_version: Option<String>,
     /// Номер текущей попытки переподключения; 0 вне переподключения.
     pub reconnect_attempt: u32,
+    /// Время следующей попытки (мс с начала эпохи Unix); есть в `reconnecting`.
+    pub next_retry_at_ms: Option<u64>,
 }
 
 impl SessionSnapshot {
@@ -231,6 +239,7 @@ impl SessionSnapshot {
             connected_at_ms: None,
             gateway_version: None,
             reconnect_attempt: 0,
+            next_retry_at_ms: None,
         }
     }
 
@@ -267,6 +276,7 @@ impl SessionSnapshot {
         self.connected_at_ms = delta.connected_at_ms;
         self.gateway_version.clone_from(&delta.gateway_version);
         self.reconnect_attempt = delta.reconnect_attempt;
+        self.next_retry_at_ms = delta.next_retry_at_ms;
         Ok(true)
     }
 }
@@ -297,6 +307,8 @@ pub struct SessionDelta {
     pub gateway_version: Option<String>,
     /// Номер попытки переподключения после перехода.
     pub reconnect_attempt: u32,
+    /// Время следующей попытки после перехода.
+    pub next_retry_at_ms: Option<u64>,
 }
 
 /// Пропуск ревизии: UI должен запросить снимок заново.
@@ -389,6 +401,7 @@ impl SessionMachine {
         let mut next = self.snapshot.clone();
         next.error = None;
         next.message = None;
+        next.next_retry_at_ms = None;
         let cause = match (from, event) {
             (state, SessionEvent::Connect) if state.can_connect() => {
                 next.state = S::Connecting;
@@ -407,10 +420,18 @@ impl SessionMachine {
                 next.reconnect_attempt = 0;
                 TransitionCause::Authenticated
             }
-            (S::Connecting | S::Authenticating, SessionEvent::ConnectFailed { code, message }) => {
+            (
+                S::Connecting | S::Authenticating,
+                SessionEvent::ConnectFailed {
+                    code,
+                    message,
+                    retry_delay_ms,
+                },
+            ) => {
                 // Во время переподключения повторяемая ошибка возвращает в
                 // ожидание следующей попытки; первое подключение не повторяется.
                 next.state = if retrying && code.retryable() {
+                    next.next_retry_at_ms = Some(at_ms.saturating_add(retry_delay_ms));
                     S::Reconnecting
                 } else {
                     next.reconnect_attempt = 0;
@@ -428,8 +449,16 @@ impl SessionMachine {
                 next.state = S::Connected;
                 TransitionCause::LatencyNormal
             }
-            (S::Connected | S::Degraded, SessionEvent::ConnectionLost { code, message }) => {
+            (
+                S::Connected | S::Degraded,
+                SessionEvent::ConnectionLost {
+                    code,
+                    message,
+                    retry_delay_ms,
+                },
+            ) => {
                 next.state = if code.retryable() {
+                    next.next_retry_at_ms = Some(at_ms.saturating_add(retry_delay_ms));
                     S::Reconnecting
                 } else {
                     terminal_state_for(code)
@@ -468,6 +497,7 @@ impl SessionMachine {
             connected_at_ms: next.connected_at_ms,
             gateway_version: next.gateway_version.clone(),
             reconnect_attempt: next.reconnect_attempt,
+            next_retry_at_ms: next.next_retry_at_ms,
         };
         self.snapshot = next;
         Ok(delta)
@@ -516,6 +546,7 @@ mod tests {
         SessionEvent::ConnectFailed {
             code,
             message: code.as_str().to_owned(),
+            retry_delay_ms: 1000,
         }
     }
 
@@ -523,6 +554,7 @@ mod tests {
         SessionEvent::ConnectionLost {
             code,
             message: code.as_str().to_owned(),
+            retry_delay_ms: 1000,
         }
     }
 
@@ -719,6 +751,7 @@ mod tests {
                 SessionEvent::ConnectFailed {
                     code: ErrorCode::NetworkDns,
                     message: "имя gw.corp не найдено".to_owned(),
+                    retry_delay_ms: 1000,
                 },
                 2,
             )
@@ -751,6 +784,58 @@ mod tests {
         assert_eq!(m.state(), S::Connected);
         assert_eq!(m.snapshot().reconnect_attempt, 0);
         assert_eq!(m.snapshot().connected_at_ms, Some(6));
+    }
+
+    #[test]
+    fn next_retry_time_is_set_only_while_reconnecting() {
+        let mut m = machine_in(Setup::Connected);
+        let delta = m
+            .apply(
+                SessionEvent::ConnectionLost {
+                    code: ErrorCode::HeartbeatTimeout,
+                    message: "нет ответа".to_owned(),
+                    retry_delay_ms: 1200,
+                },
+                5000,
+            )
+            .expect("обрыв");
+        assert_eq!(delta.to, S::Reconnecting);
+        assert_eq!(delta.next_retry_at_ms, Some(6200));
+        assert_eq!(m.snapshot().next_retry_at_ms, Some(6200));
+
+        m.apply(SessionEvent::RetryStarted, 6200).expect("попытка");
+        assert_eq!(m.snapshot().next_retry_at_ms, None);
+        let delta = m
+            .apply(
+                SessionEvent::ConnectFailed {
+                    code: ErrorCode::NetworkUnreachable,
+                    message: "нет маршрута".to_owned(),
+                    retry_delay_ms: 2300,
+                },
+                6300,
+            )
+            .expect("неудача");
+        assert_eq!(delta.next_retry_at_ms, Some(8600));
+
+        // Неповторяемая ошибка: следующей попытки нет.
+        m.apply(SessionEvent::RetryStarted, 8600).expect("попытка");
+        let delta = m.apply(failed(ErrorCode::TlsUntrusted), 8700).expect("TLS");
+        assert_eq!(delta.to, S::Failed);
+        assert_eq!(delta.next_retry_at_ms, None);
+
+        // Первое подключение не повторяется: времени попытки нет.
+        let mut m = machine_in(Setup::Connecting);
+        let delta = m
+            .apply(failed(ErrorCode::NetworkTimeout), 1)
+            .expect("ошибка");
+        assert_eq!(delta.to, S::Failed);
+        assert_eq!(delta.next_retry_at_ms, None);
+
+        // Отмена переподключения сбрасывает время попытки.
+        let mut m = machine_in(Setup::Reconnecting);
+        assert!(m.snapshot().next_retry_at_ms.is_some());
+        let delta = m.apply(SessionEvent::Disconnect, 2).expect("отмена");
+        assert_eq!(delta.next_retry_at_ms, None);
     }
 
     #[test]

@@ -7,26 +7,57 @@
 //! (если подписчик не отстал больше чем на [`DELTA_BUFFER`] дельт; тогда
 //! приёмник сообщает `Lagged`, и нужен новый снимок).
 //!
-//! Попытка подключения выполняется отдельной задачей, чтобы «Отключить»
-//! срабатывало сразу: задача прерывается, а её поздние результаты
-//! отбрасываются по номеру попытки.
+//! Подключение и контроль активности (heartbeat, `degraded`) выполняет
+//! отдельная задача, чтобы «Отключить» срабатывало сразу: actor подаёт ей
+//! сигнал остановки, а поздние шаги прерванной попытки отбрасывает по её
+//! номеру. После обрыва actor сам переподключается с экспоненциальной
+//! задержкой ([`Backoff`]); неповторяемые ошибки (вход, версия, TLS)
+//! повторов не вызывают. Оператор может повторить сразу
+//! ([`SessionHandle::retry_now`]) или отменить переподключение
+//! ([`SessionHandle::disconnect`]).
 //!
-//! Вне этого крейта пока (задачи 5.6–5.9): heartbeat и `degraded`,
-//! переподключение с backoff, обновление токена, подписки на темы.
+//! Вне этого крейта пока (задачи 5.7–5.9): обновление токена, подписки на
+//! темы, дедупликация событий и буфер.
+
+mod backoff;
+mod connection;
 
 use std::fmt;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use hrg_core::session::{
-    InvalidTransition, SessionDelta, SessionEvent, SessionMachine, SessionSnapshot,
+    InvalidTransition, SessionDelta, SessionEvent, SessionMachine, SessionSnapshot, SessionState,
 };
-use hrg_gateway::{Credentials, GatewayAdapter, GatewayError};
+use hrg_gateway::{Credentials, GatewayAdapter};
 use tokio::sync::{broadcast, mpsc, oneshot};
-use tokio::task::JoinHandle;
+use tokio::time::Instant;
+
+pub use backoff::{Backoff, random_unit};
+pub use connection::{DEFAULT_HEARTBEAT_INTERVAL, MISSED_HEARTBEATS_LIMIT};
+
+use connection::{Attempt, Progress, Step};
 
 /// Сколько дельт хранится для отстающего подписчика.
 pub const DELTA_BUFFER: usize = 256;
+
+/// Параметры сессии.
+#[derive(Debug, Clone, Copy)]
+pub struct SessionOptions {
+    /// Задержка переподключения.
+    pub backoff: Backoff,
+    /// Источник случайного разброса задержки, значения из `[-1, 1]`.
+    pub jitter: fn() -> f64,
+}
+
+impl Default for SessionOptions {
+    fn default() -> Self {
+        Self {
+            backoff: Backoff::default(),
+            jitter: random_unit,
+        }
+    }
+}
 
 /// Ошибка команды сессии.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,15 +91,10 @@ pub struct StateSubscription {
 enum Command {
     Connect(oneshot::Sender<Result<(), InvalidTransition>>),
     Disconnect(oneshot::Sender<Result<(), InvalidTransition>>),
+    RetryNow(oneshot::Sender<Result<(), InvalidTransition>>),
     Snapshot(oneshot::Sender<SessionSnapshot>),
     Subscribe(oneshot::Sender<StateSubscription>),
     SetCredentials(Option<Credentials>),
-}
-
-/// Результат шага попытки подключения с её номером.
-struct Progress {
-    attempt: u64,
-    event: SessionEvent,
 }
 
 /// Ручка сессии; клонируется, actor живёт, пока жива хотя бы одна ручка.
@@ -79,7 +105,8 @@ pub struct SessionHandle {
 }
 
 impl SessionHandle {
-    /// Запускает actor сессии в состоянии `disconnected`.
+    /// Запускает actor сессии в состоянии `disconnected` с параметрами по
+    /// умолчанию.
     ///
     /// `credentials` — учётные данные для входа; `None` — без входа (mTLS:
     /// сертификат уже задан в конфигурации адаптера).
@@ -89,6 +116,17 @@ impl SessionHandle {
         adapter: Arc<dyn GatewayAdapter>,
         credentials: Option<Credentials>,
     ) -> Self {
+        Self::spawn_with(profile_id, adapter, credentials, SessionOptions::default())
+    }
+
+    /// Запускает actor сессии с заданными параметрами.
+    #[must_use]
+    pub fn spawn_with(
+        profile_id: impl Into<String>,
+        adapter: Arc<dyn GatewayAdapter>,
+        credentials: Option<Credentials>,
+        options: SessionOptions,
+    ) -> Self {
         let profile_id: String = profile_id.into();
         let (commands, inbox) = mpsc::channel(32);
         let (progress_tx, progress) = mpsc::channel(8);
@@ -97,10 +135,12 @@ impl SessionHandle {
             machine: SessionMachine::new(profile_id.clone(), now_ms()),
             adapter,
             credentials,
+            options,
             deltas,
             progress_tx,
             attempt: 0,
-            task: None,
+            stop: None,
+            retry_at: None,
         };
         tokio::spawn(actor.run(inbox, progress));
         Self {
@@ -137,12 +177,23 @@ impl SessionHandle {
             .map_err(SessionError::InvalidTransition)
     }
 
-    /// «Отключить» или «Отменить» переподключение. Учётные данные остаются.
+    /// «Отключить» или «Отменить» переподключение: закрывает соединение,
+    /// отменяет следующие попытки. Учётные данные остаются.
     ///
     /// # Errors
     /// Сессия уже отключена; actor завершён.
     pub async fn disconnect(&self) -> Result<(), SessionError> {
         self.request(Command::Disconnect)
+            .await?
+            .map_err(SessionError::InvalidTransition)
+    }
+
+    /// «Повторить сейчас»: следующая попытка переподключения без ожидания.
+    ///
+    /// # Errors
+    /// Сессия не в `reconnecting`; actor завершён.
+    pub async fn retry_now(&self) -> Result<(), SessionError> {
+        self.request(Command::RetryNow)
             .await?
             .map_err(SessionError::InvalidTransition)
     }
@@ -182,11 +233,15 @@ struct Actor {
     machine: SessionMachine,
     adapter: Arc<dyn GatewayAdapter>,
     credentials: Option<Credentials>,
+    options: SessionOptions,
     deltas: broadcast::Sender<SessionDelta>,
     progress_tx: mpsc::Sender<Progress>,
-    /// Номер текущей попытки подключения; результаты прошлых отбрасываются.
+    /// Номер текущей попытки подключения; шаги прошлых отбрасываются.
     attempt: u64,
-    task: Option<JoinHandle<()>>,
+    /// Сигнал остановки задачи текущей попытки.
+    stop: Option<oneshot::Sender<()>>,
+    /// Время следующей попытки переподключения.
+    retry_at: Option<Instant>,
 }
 
 impl Actor {
@@ -196,15 +251,20 @@ impl Actor {
         mut progress: mpsc::Receiver<Progress>,
     ) {
         loop {
+            let retry_at = self.retry_at;
             tokio::select! {
                 command = inbox.recv() => match command {
                     Some(command) => self.handle(command),
                     None => break,
                 },
-                Some(step) = progress.recv() => {
-                    if step.attempt == self.attempt {
-                        self.on_progress(step.event);
+                Some(progress) = progress.recv() => {
+                    if progress.attempt == self.attempt {
+                        self.on_step(progress.step);
                     }
+                }
+                () = wait_until(retry_at) => {
+                    // Сессия могла уйти из `reconnecting` — тогда попытки нет.
+                    let _ = self.retry();
                 }
             }
         }
@@ -224,8 +284,12 @@ impl Actor {
                 let result = self.apply(SessionEvent::Disconnect);
                 if result.is_ok() {
                     self.stop_attempt();
+                    self.retry_at = None;
                 }
                 let _ = reply.send(result);
+            }
+            Command::RetryNow(reply) => {
+                let _ = reply.send(self.retry());
             }
             Command::Snapshot(reply) => {
                 let _ = reply.send(self.machine.snapshot().clone());
@@ -240,16 +304,58 @@ impl Actor {
         }
     }
 
-    fn on_progress(&mut self, event: SessionEvent) {
-        let finished = matches!(
-            event,
-            SessionEvent::Authenticated { .. } | SessionEvent::ConnectFailed { .. }
-        );
-        // Попытка принадлежит текущему состоянию: переход допустим всегда.
-        let _ = self.apply(event);
-        if finished {
-            self.task = None;
-        }
+    /// Очередная попытка переподключения (по таймеру или по кнопке).
+    fn retry(&mut self) -> Result<(), InvalidTransition> {
+        self.apply(SessionEvent::RetryStarted)?;
+        self.retry_at = None;
+        self.start_attempt();
+        Ok(())
+    }
+
+    fn on_step(&mut self, step: Step) {
+        // Шаг текущей попытки допустим в текущем состоянии; ошибку перехода
+        // можно только проигнорировать.
+        let _ = match step {
+            Step::TransportReady => self.apply(SessionEvent::TransportReady),
+            Step::Authenticated { gateway_version } => {
+                self.apply(SessionEvent::Authenticated { gateway_version })
+            }
+            Step::LatencyHigh => self.apply(SessionEvent::LatencyHigh),
+            Step::LatencyNormal => self.apply(SessionEvent::LatencyNormal),
+            Step::ConnectFailed(error) => {
+                self.stop = None;
+                let delay = self.retry_delay();
+                let result = self.apply(SessionEvent::ConnectFailed {
+                    code: error.code,
+                    message: error.message,
+                    retry_delay_ms: millis(delay),
+                });
+                self.schedule_retry(delay);
+                result
+            }
+            Step::Lost(error) => {
+                self.stop = None;
+                let delay = self.retry_delay();
+                let result = self.apply(SessionEvent::ConnectionLost {
+                    code: error.code,
+                    message: error.message,
+                    retry_delay_ms: millis(delay),
+                });
+                self.schedule_retry(delay);
+                result
+            }
+        };
+    }
+
+    /// Задержка перед следующей попыткой: растёт с числом неудачных попыток.
+    fn retry_delay(&self) -> Duration {
+        let attempt = self.machine.snapshot().reconnect_attempt;
+        self.options.backoff.delay(attempt, (self.options.jitter)())
+    }
+
+    fn schedule_retry(&mut self, delay: Duration) {
+        self.retry_at = (self.machine.snapshot().state == SessionState::Reconnecting)
+            .then(|| Instant::now() + delay);
     }
 
     fn apply(&mut self, event: SessionEvent) -> Result<(), InvalidTransition> {
@@ -262,58 +368,40 @@ impl Actor {
     fn start_attempt(&mut self) {
         self.stop_attempt();
         self.attempt += 1;
-        let attempt = self.attempt;
-        let adapter = Arc::clone(&self.adapter);
-        let credentials = self.credentials.clone();
-        let progress = self.progress_tx.clone();
-        self.task = Some(tokio::spawn(async move {
-            let send = |event| {
-                let progress = progress.clone();
-                async move {
-                    let _ = progress.send(Progress { attempt, event }).await;
-                }
-            };
-            if let Err(error) = adapter.capabilities().await {
-                send(failed(&error)).await;
-                return;
-            }
-            send(SessionEvent::TransportReady).await;
-            match establish(adapter.as_ref(), credentials).await {
-                Ok(gateway_version) => send(SessionEvent::Authenticated { gateway_version }).await,
-                Err(error) => send(failed(&error)).await,
-            }
+        let (stop_tx, stop) = oneshot::channel();
+        self.stop = Some(stop_tx);
+        tokio::spawn(connection::run(Attempt {
+            attempt: self.attempt,
+            adapter: Arc::clone(&self.adapter),
+            credentials: self.credentials.clone(),
+            progress: self.progress_tx.clone(),
+            stop,
         }));
     }
 
     fn stop_attempt(&mut self) {
-        // Поздние результаты прерванной попытки отбрасываются по номеру.
+        // Поздние шаги прерванной попытки отбрасываются по номеру.
         self.attempt += 1;
-        if let Some(task) = self.task.take() {
-            task.abort();
+        if let Some(stop) = self.stop.take() {
+            // Задача уже завершилась — останавливать нечего.
+            let _ = stop.send(());
         }
     }
 }
 
-/// Вход и рукопожатие; возвращает версию шлюза.
-async fn establish(
-    adapter: &dyn GatewayAdapter,
-    credentials: Option<Credentials>,
-) -> Result<String, GatewayError> {
-    if let Some(credentials) = credentials {
-        adapter.authenticate(credentials).await?;
+async fn wait_until(deadline: Option<Instant>) {
+    match deadline {
+        Some(deadline) => tokio::time::sleep_until(deadline).await,
+        None => std::future::pending().await,
     }
-    Ok(adapter.connect().await?.gateway_version)
 }
 
-fn failed(error: &GatewayError) -> SessionEvent {
-    SessionEvent::ConnectFailed {
-        code: error.code,
-        message: error.message.clone(),
-    }
+fn millis(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .map_or(0, millis)
 }

@@ -351,13 +351,13 @@ impl GatewayAdapter for RestGateway {
         parse(&body, &request_id)
     }
 
-    async fn subscribe(&self, topics: &[TopicCursor]) -> Result<Subscription> {
+    async fn open_stream(&self) -> Result<Box<dyn crate::EventStream>> {
         let (token, version) = {
             let state = self.state();
             (state.token.clone(), state.api_version.clone())
         };
         let (route, _) = self.transport().await?;
-        let mut stream = WsEventStream::open(
+        let stream = WsEventStream::open(
             &self.config,
             &self.tls,
             route,
@@ -366,11 +366,13 @@ impl GatewayAdapter for RestGateway {
             version.as_deref(),
         )
         .await?;
-        let outcome = crate::EventStream::subscribe(&mut stream, topics).await?;
-        Ok(Subscription {
-            outcome,
-            stream: Box::new(stream),
-        })
+        Ok(Box::new(stream))
+    }
+
+    async fn subscribe(&self, topics: &[TopicCursor]) -> Result<Subscription> {
+        let mut stream = self.open_stream().await?;
+        let outcome = stream.subscribe(topics).await?;
+        Ok(Subscription { outcome, stream })
     }
 
     async fn diagnostics(&self) -> Result<Diagnostics> {

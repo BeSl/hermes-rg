@@ -1919,10 +1919,12 @@ name = "hrg-session"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "fastrand",
  "hrg-core",
  "hrg-gateway",
  "mock-gateway",
  "secrecy",
+ "serde_json",
  "tokio",
  "url",
 ]
