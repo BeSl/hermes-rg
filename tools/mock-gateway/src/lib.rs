@@ -4,7 +4,9 @@
 //! `contracts/gateway.asyncapi.yaml` (WSS) в объёме, нужном клиенту и тестам,
 //! и умеет вносить сбои ([`Faults`]): задержку, `401`, `RATE_LIMITED`, обрыв
 //! ответа, обрыв потока, `CURSOR_EXPIRED`. Недоверенный TLS — запуск с
-//! самоподписанным сертификатом ([`spawn_tls`], модуль [`tls`]).
+//! самоподписанным сертификатом ([`spawn_tls`], модуль [`tls`]). Вход по
+//! клиентскому сертификату (mTLS) — [`tls::TlsMaterial::self_signed_mtls`] и
+//! [`Config::client_auth`].
 //!
 //! Для входа через SSO рядом запускается mock-IdP (модуль [`idp`]), а шлюз
 //! сообщает его параметры в capabilities ([`Config::oidc`]).
@@ -145,7 +147,7 @@ pub async fn spawn_tls(
     config: Config,
     material: &tls::TlsMaterial,
 ) -> io::Result<RunningGateway> {
-    let listener = tls::TlsListener::bind(addr, material.acceptor()).await?;
+    let listener = tls::TlsListener::bind(addr, material).await?;
     let addr = listener.addr();
     let gateway = Gateway::new(config);
     let app = router(gateway.clone());

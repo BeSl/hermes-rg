@@ -65,7 +65,8 @@ pub(crate) async fn guard(
         )
         .retry_after(1));
     }
-    if need.auth {
+    // При mTLS клиент уже аутентифицирован сертификатом в рукопожатии.
+    if need.auth && !gw.config().client_auth {
         if faults.unauthorized {
             return Err(Problem::new(
                 StatusCode::UNAUTHORIZED,
@@ -149,6 +150,7 @@ pub(crate) async fn capabilities(
 ) -> Result<Response, Problem> {
     let request_id = guard(&gw, &headers, Need::PUBLIC).await?;
     let auth = match &gw.config().oidc {
+        _ if gw.config().client_auth => json!({ "methods": ["mtls"] }),
         Some(oidc) => json!({ "methods": ["token", "oidc"], "oidc": oidc }),
         None => json!({ "methods": ["token"] }),
     };

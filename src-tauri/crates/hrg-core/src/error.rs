@@ -82,6 +82,9 @@ error_codes! {
     AuthIssuerMismatch = "AUTH_ISSUER_MISMATCH", retryable: false;
     /// Вход отменён пользователем или IdP вернул ошибку.
     AuthFailed = "AUTH_FAILED", retryable: false;
+    /// Клиентский сертификат (mTLS) не подходит: срок истёк или не наступил,
+    /// нет закрытого ключа, не предназначен для входа или отклонён шлюзом.
+    AuthCertificateInvalid = "AUTH_CERTIFICATE_INVALID", retryable: false;
     /// Недостаточно прав.
     PermissionDenied = "PERMISSION_DENIED", retryable: false;
 

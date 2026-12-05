@@ -20,6 +20,8 @@ futures-util = { version = "0.3.34", default-features = false, features = ["std"
 hrg-core.workspace = true
 # Без HTTP-резолвера: схемы команд локальные, а TLS-провайдер aws-lc не нужен.
 jsonschema = { version = "0.64.1", default-features = false }
+# Клиентский сертификат в PKCS#12 для проверки mTLS.
+p12 = "0.6.3"
 rcgen = "0.14.10"
 # Подпись ID-токенов mock-IdP (Ed25519) и хеши PKCE/at_hash.
 ring = "0.17.14"
@@ -31,6 +33,8 @@ tokio = { version = "1.54.1", features = ["io-util", "macros", "net", "rt-multi-
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["logging", "ring", "tls12"] }
 url = "2.5.9"
 uuid = { version = "1.29.3", features = ["v4"] }
+# CN клиентского сертификата.
+x509-parser = "0.18.1"
 
 [dev-dependencies]
 reqwest = { version = "0.13.5", default-features = false, features = ["json"] }

@@ -146,7 +146,9 @@ pub struct CurrentUser {
 
 /// Учётные данные для входа.
 ///
-/// mTLS добавляется в задаче 5.4.
+/// Клиентский сертификат (mTLS) задаётся в `GatewayConfig::client_certificate`:
+/// он нужен уже в TLS-рукопожатии; если шлюз дополнительно требует токен,
+/// он передаётся здесь.
 #[derive(Debug, Clone)]
 pub enum Credentials {
     /// Токен доступа (Bearer).

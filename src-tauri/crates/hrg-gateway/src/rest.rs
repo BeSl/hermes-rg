@@ -78,7 +78,11 @@ impl RestGateway {
             ));
         }
         config.proxy.validate()?;
-        let tls = tls::client_config(&config.extra_roots, &config.pins)?;
+        let tls = tls::client_config(
+            &config.extra_roots,
+            &config.pins,
+            config.client_certificate.as_ref(),
+        )?;
         Ok(Self {
             config,
             transport: tokio::sync::OnceCell::new(),

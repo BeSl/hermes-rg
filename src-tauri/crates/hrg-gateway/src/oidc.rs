@@ -194,7 +194,7 @@ impl OidcLogin {
         let issuer = validate(params)?;
         let route = proxy::resolve_for(config, issuer.url()).await?;
         let via_proxy = matches!(route, Route::Proxy(_));
-        let tls = tls::client_config(&config.extra_roots, &[])?;
+        let tls = tls::client_config(&config.extra_roots, &[], None)?;
         let http = client_builder(config, &tls, &route)?
             .redirect(reqwest::redirect::Policy::none())
             .build()

@@ -50,6 +50,9 @@ jobs:
       - name: cargo test (включая проверку src/bindings.ts)
         run: cargo test --manifest-path src-tauri/Cargo.toml --workspace
 
+      - name: mTLS с импортом ключа в CurrentUser\My
+        run: cargo test --manifest-path src-tauri/Cargo.toml -p hrg-gateway --test mtls -- --ignored
+
       - name: ESLint + Prettier
         run: pnpm lint
 

@@ -9,12 +9,13 @@
 //! TLS (системные корни, SPKI pinning) и прокси (системный с PAC/WPAD или
 //! явный) — design.md D5, модули `tls` и `proxy`.
 //!
-//! Корпоративный SSO (OIDC + PKCE, loopback-redirect) — модуль `oidc`.
+//! Корпоративный SSO (OIDC + PKCE, loopback-redirect) — модуль `oidc`;
+//! клиентский сертификат (mTLS, хранилище Windows и PKCS#12) — `client_cert`.
 //!
-//! Вне этого модуля (задачи 5.4–5.9): mTLS, машина состояний сессии,
+//! Вне этого модуля (задачи 5.5–5.9): машина состояний сессии,
 //! heartbeat и переподключение, обновление токена, дедупликация событий и буфер.
 
-// `unsafe` разрешён только в `proxy::winhttp` (FFI WinHTTP).
+// `unsafe` разрешён только в FFI Windows: `proxy::winhttp` и `client_cert::windows`.
 #![deny(unsafe_code)]
 
 use std::fmt;
@@ -23,6 +24,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use url::Url;
 
+mod client_cert;
 mod error;
 mod oidc;
 mod proxy;
@@ -34,6 +36,10 @@ pub mod types;
 #[cfg(test)]
 mod contract;
 
+pub use client_cert::{
+    CertificateSummary, Thumbprint, import_pkcs12, key_exportable, list_client_certificates,
+    remove_client_certificate,
+};
 pub use error::{FieldError, GatewayError};
 pub use oidc::{OidcLogin, OidcTokens, oidc_parameters};
 pub use proxy::{ProxyCredentials, ProxyMode};
@@ -74,6 +80,8 @@ pub struct GatewayConfig {
     pub pins: Vec<SpkiPin>,
     /// Прокси; по умолчанию — системные настройки.
     pub proxy: ProxyMode,
+    /// Клиентский сертификат (mTLS) из `CurrentUser\My`; `None` — без него.
+    pub client_certificate: Option<Thumbprint>,
 }
 
 impl GatewayConfig {
@@ -88,6 +96,7 @@ impl GatewayConfig {
             extra_roots: Vec::new(),
             pins: Vec::new(),
             proxy: ProxyMode::default(),
+            client_certificate: None,
         }
     }
 }

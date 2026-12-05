@@ -175,6 +175,18 @@ fn classify_one(error: &(dyn StdError + 'static)) -> Option<ErrorCode> {
             rustls::Error::InvalidCertificate(_)
             | rustls::Error::NoCertificatesPresented
             | rustls::Error::UnsupportedNameType => ErrorCode::TlsUntrusted,
+            // Алерты о сертификате сервер шлёт только про клиентский (mTLS).
+            rustls::Error::AlertReceived(alert) => match alert {
+                rustls::AlertDescription::CertificateRequired => ErrorCode::AuthRequired,
+                rustls::AlertDescription::BadCertificate
+                | rustls::AlertDescription::UnsupportedCertificate
+                | rustls::AlertDescription::CertificateRevoked
+                | rustls::AlertDescription::CertificateExpired
+                | rustls::AlertDescription::CertificateUnknown
+                | rustls::AlertDescription::UnknownCA
+                | rustls::AlertDescription::AccessDenied => ErrorCode::AuthCertificateInvalid,
+                _ => ErrorCode::ConnectionLost,
+            },
             _ => ErrorCode::ConnectionLost,
         });
     }

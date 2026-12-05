@@ -227,13 +227,16 @@ impl ServerCertVerifier for PinningVerifier {
     }
 }
 
-/// Общая конфигурация TLS-клиента (TLS 1.2+).
+/// Общая конфигурация TLS-клиента (TLS 1.2+), с клиентским сертификатом,
+/// если он задан.
 ///
 /// # Errors
-/// Не удалось открыть системное хранилище сертификатов или собрать конфигурацию.
+/// Не удалось открыть системное хранилище сертификатов или собрать конфигурацию;
+/// ошибки выбора клиентского сертификата — см. `client_cert::resolver`.
 pub(crate) fn client_config(
     extra_roots: &[CertificateDer<'static>],
     pins: &[SpkiPin],
+    client_cert: Option<&crate::Thumbprint>,
 ) -> Result<Arc<ClientConfig>, GatewayError> {
     // ring устарел в rustls 0.23.48 из-за отсутствия постквантовых алгоритмов,
     // но aws-lc на Windows требует CMake и NASM.
@@ -254,8 +257,13 @@ pub(crate) fn client_config(
         .with_safe_default_protocol_versions()
         .map_err(internal)?
         .dangerous()
-        .with_custom_certificate_verifier(Arc::new(verifier))
-        .with_no_client_auth();
+        .with_custom_certificate_verifier(Arc::new(verifier));
+    let config = match client_cert {
+        Some(thumbprint) => {
+            config.with_client_cert_resolver(crate::client_cert::resolver(thumbprint)?)
+        }
+        None => config.with_no_client_auth(),
+    };
     Ok(Arc::new(config))
 }
 

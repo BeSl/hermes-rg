@@ -28,6 +28,10 @@ pub struct Config {
     pub retained_events: usize,
     /// Параметры IdP: если заданы, шлюз сообщает методы `token` и `oidc`.
     pub oidc: Option<crate::idp::OidcParams>,
+    /// Вход по клиентскому сертификату: шлюз сообщает только метод `mtls` и
+    /// не требует токен (сертификат проверен в рукопожатии, см.
+    /// [`crate::tls::TlsMaterial::self_signed_mtls`]).
+    pub client_auth: bool,
 }
 
 impl Default for Config {
@@ -37,6 +41,7 @@ impl Default for Config {
             async_command_duration: Duration::from_secs(2),
             retained_events: 1000,
             oidc: None,
+            client_auth: false,
         }
     }
 }
