@@ -19,7 +19,7 @@ use crate::types::{
 };
 use crate::{
     API_VERSION_MAX, API_VERSION_MIN, CLIENT_NAME, GatewayAdapter, GatewayConfig, GatewayError,
-    Result, Subscription, api_version_supported, new_request_id, tls,
+    Result, Subscription, api_version_supported, incompatibility_message, new_request_id, tls,
 };
 
 pub(crate) const REQUEST_ID: &str = "X-Request-Id";
@@ -280,7 +280,15 @@ impl GatewayAdapter for RestGateway {
             &request_id,
         );
         call.body = Some(handshake_request(&self.config.client_version));
-        let body = self.send(call).await?;
+        let body = self.send(call).await.map_err(|mut error| {
+            // Шлюз сообщил свои требования: объясняем их оператору.
+            if error.code == ErrorCode::VersionIncompatible
+                && let Some(requirement) = &error.requirement
+            {
+                error.message = incompatibility_message(&self.config.client_version, requirement);
+            }
+            error
+        })?;
         let handshake: Handshake = parse(&body, &request_id)?;
         if !api_version_supported(&handshake.api_version) {
             return Err(GatewayError::new(

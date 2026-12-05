@@ -111,6 +111,70 @@ pub const fn terminal_state_for(code: ErrorCode) -> SessionState {
     }
 }
 
+/// Функция шлюза, которой может не быть в согласованной версии протокола
+/// (spec `version-compatibility`, «Учёт возможностей шлюза»).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GatewayFeature {
+    /// Отмена команд.
+    Cancel,
+    /// Продолжение потока событий по cursor после обрыва.
+    Cursor,
+    /// Защита от повторного выполнения команд (idempotency key).
+    Idempotency,
+}
+
+impl GatewayFeature {
+    /// Все функции.
+    pub const ALL: [Self; 3] = [Self::Cancel, Self::Cursor, Self::Idempotency];
+
+    /// Пояснение для отключённого элемента интерфейса.
+    #[must_use]
+    pub const fn unsupported_hint(self) -> &'static str {
+        match self {
+            Self::Cancel => "Шлюз не поддерживает отмену",
+            Self::Cursor => "Шлюз не поддерживает продолжение потока событий после обрыва",
+            Self::Idempotency => "Шлюз не поддерживает защиту от повторного выполнения команд",
+        }
+    }
+}
+
+/// Функции шлюза в согласованной версии протокола.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GatewayFeatures {
+    /// Отмена команд.
+    pub cancel: bool,
+    /// Продолжение потока по cursor.
+    pub cursor: bool,
+    /// Idempotency key.
+    pub idempotency: bool,
+}
+
+impl GatewayFeatures {
+    /// Поддерживает ли шлюз функцию.
+    #[must_use]
+    pub const fn supports(self, feature: GatewayFeature) -> bool {
+        match feature {
+            GatewayFeature::Cancel => self.cancel,
+            GatewayFeature::Cursor => self.cursor,
+            GatewayFeature::Idempotency => self.idempotency,
+        }
+    }
+
+    /// Проверка перед использованием функции.
+    ///
+    /// # Errors
+    /// Функции нет — пояснение для оператора
+    /// ([`GatewayFeature::unsupported_hint`]).
+    pub const fn require(self, feature: GatewayFeature) -> Result<(), &'static str> {
+        if self.supports(feature) {
+            Ok(())
+        } else {
+            Err(feature.unsupported_hint())
+        }
+    }
+}
+
 /// Событие, меняющее состояние сессии.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionEvent {
@@ -122,6 +186,10 @@ pub enum SessionEvent {
     Authenticated {
         /// Версия шлюза из рукопожатия.
         gateway_version: String,
+        /// Согласованная версия протокола (наибольшая общая).
+        api_version: String,
+        /// Функции шлюза в согласованной версии.
+        features: GatewayFeatures,
     },
     /// Попытка подключения не удалась.
     ConnectFailed {
@@ -218,6 +286,10 @@ pub struct SessionSnapshot {
     pub connected_at_ms: Option<u64>,
     /// Версия шлюза из последнего успешного рукопожатия.
     pub gateway_version: Option<String>,
+    /// Версия протокола, согласованная в последнем успешном рукопожатии.
+    pub api_version: Option<String>,
+    /// Функции шлюза в согласованной версии протокола.
+    pub features: Option<GatewayFeatures>,
     /// Номер текущей попытки переподключения; 0 вне переподключения.
     pub reconnect_attempt: u32,
     /// Время следующей попытки (мс с начала эпохи Unix); есть в `reconnecting`.
@@ -238,6 +310,8 @@ impl SessionSnapshot {
             changed_at_ms: at_ms,
             connected_at_ms: None,
             gateway_version: None,
+            api_version: None,
+            features: None,
             reconnect_attempt: 0,
             next_retry_at_ms: None,
         }
@@ -275,6 +349,8 @@ impl SessionSnapshot {
         self.changed_at_ms = delta.at_ms;
         self.connected_at_ms = delta.connected_at_ms;
         self.gateway_version.clone_from(&delta.gateway_version);
+        self.api_version.clone_from(&delta.api_version);
+        self.features = delta.features;
         self.reconnect_attempt = delta.reconnect_attempt;
         self.next_retry_at_ms = delta.next_retry_at_ms;
         Ok(true)
@@ -305,6 +381,10 @@ pub struct SessionDelta {
     pub connected_at_ms: Option<u64>,
     /// Версия шлюза после перехода.
     pub gateway_version: Option<String>,
+    /// Согласованная версия протокола после перехода.
+    pub api_version: Option<String>,
+    /// Функции шлюза после перехода.
+    pub features: Option<GatewayFeatures>,
     /// Номер попытки переподключения после перехода.
     pub reconnect_attempt: u32,
     /// Время следующей попытки после перехода.
@@ -413,10 +493,19 @@ impl SessionMachine {
                 next.state = S::Authenticating;
                 TransitionCause::TransportReady
             }
-            (S::Authenticating, SessionEvent::Authenticated { gateway_version }) => {
+            (
+                S::Authenticating,
+                SessionEvent::Authenticated {
+                    gateway_version,
+                    api_version,
+                    features,
+                },
+            ) => {
                 next.state = S::Connected;
                 next.connected_at_ms = Some(at_ms);
                 next.gateway_version = Some(gateway_version);
+                next.api_version = Some(api_version);
+                next.features = Some(features);
                 next.reconnect_attempt = 0;
                 TransitionCause::Authenticated
             }
@@ -496,6 +585,8 @@ impl SessionMachine {
             at_ms,
             connected_at_ms: next.connected_at_ms,
             gateway_version: next.gateway_version.clone(),
+            api_version: next.api_version.clone(),
+            features: next.features,
             reconnect_attempt: next.reconnect_attempt,
             next_retry_at_ms: next.next_retry_at_ms,
         };
@@ -561,6 +652,12 @@ mod tests {
     fn authenticated() -> SessionEvent {
         SessionEvent::Authenticated {
             gateway_version: "1.4.2".to_owned(),
+            api_version: "1.0".to_owned(),
+            features: GatewayFeatures {
+                cancel: false,
+                cursor: true,
+                idempotency: true,
+            },
         }
     }
 
@@ -737,6 +834,13 @@ mod tests {
         let snapshot = m.snapshot();
         assert_eq!(snapshot.connected_at_ms, Some(12));
         assert_eq!(snapshot.gateway_version.as_deref(), Some("1.4.2"));
+        assert_eq!(snapshot.api_version.as_deref(), Some("1.0"));
+        let features = snapshot.features.expect("функции шлюза");
+        assert_eq!(
+            features.require(GatewayFeature::Cancel),
+            Err("Шлюз не поддерживает отмену")
+        );
+        assert_eq!(features.require(GatewayFeature::Cursor), Ok(()));
         assert_eq!(snapshot.cause, Some(TransitionCause::Authenticated));
         assert_eq!(snapshot.error, None);
         assert_eq!(snapshot.revision, 3);

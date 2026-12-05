@@ -11,6 +11,7 @@ use hrg_core::ErrorCode;
 use serde::{Deserialize, Serialize};
 
 use crate::tls::{CertificateInfo, CertificateRejected};
+use crate::types::{VersionRange, VersionRequirement};
 
 /// Ошибка поля из `ValidationProblem`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,6 +40,8 @@ pub struct GatewayError {
     pub fields: Vec<FieldError>,
     /// Сертификат шлюза при `TLS_UNTRUSTED` и `TLS_PIN_MISMATCH`.
     pub certificate: Option<Box<CertificateInfo>>,
+    /// Требования шлюза при `VERSION_INCOMPATIBLE`.
+    pub requirement: Option<Box<VersionRequirement>>,
 }
 
 impl GatewayError {
@@ -53,6 +56,7 @@ impl GatewayError {
             retry_after: None,
             fields: Vec::new(),
             certificate: None,
+            requirement: None,
         }
     }
 
@@ -112,7 +116,17 @@ impl GatewayError {
             .as_ref()
             .and_then(|p| p.retry_after)
             .or(retry_after_header);
-        error.fields = problem.map(|p| p.fields).unwrap_or_default();
+        if let Some(problem) = problem {
+            if let (Some(min_client_version), Some(api_versions)) =
+                (problem.min_client_version, problem.api_versions)
+            {
+                error.requirement = Some(Box::new(VersionRequirement {
+                    min_client_version,
+                    api_versions,
+                }));
+            }
+            error.fields = problem.fields;
+        }
         error
     }
 
@@ -134,6 +148,10 @@ struct ProblemBody {
     request_id: Option<String>,
     #[serde(default)]
     fields: Vec<FieldError>,
+    #[serde(default)]
+    min_client_version: Option<String>,
+    #[serde(default)]
+    api_versions: Option<VersionRange>,
 }
 
 fn code_by_name(name: &str) -> Option<ErrorCode> {

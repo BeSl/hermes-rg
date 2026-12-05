@@ -36,12 +36,13 @@ use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
 pub use commands::{Execution, ExecutionStatus, Progress};
-pub use state::{Config, EventSpec, Faults, Gateway, Level, StreamEvent, TOPICS};
+pub use state::{Config, EventSpec, Faults, Features, Gateway, Level, StreamEvent, TOPICS};
 
-/// Версия протокола, которую поддерживает mock-шлюз.
+/// Версия протокола, которую mock-шлюз поддерживает по умолчанию
+/// ([`Config::api_versions`]).
 pub const API_VERSION: &str = "1.0";
 
-/// Минимальная версия клиента, которую принимает mock-шлюз.
+/// Минимальная версия клиента по умолчанию ([`Config::min_client_version`]).
 pub const MIN_CLIENT_VERSION: &str = "0.1.0";
 
 /// Маршруты mock-шлюза поверх общего состояния.

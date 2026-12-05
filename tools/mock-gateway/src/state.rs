@@ -34,6 +34,33 @@ pub struct Config {
     /// не требует токен (сертификат проверен в рукопожатии, см.
     /// [`crate::tls::TlsMaterial::self_signed_mtls`]).
     pub client_auth: bool,
+    /// Диапазон поддерживаемых версий протокола `MAJOR.MINOR` (min, max).
+    pub api_versions: (String, String),
+    /// Минимальная версия клиента (SemVer).
+    pub min_client_version: String,
+    /// Функции, которые шлюз сообщает в capabilities.
+    pub features: Features,
+}
+
+/// Функции шлюза в capabilities.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Features {
+    /// Отмена команд.
+    pub cancel: bool,
+    /// Восстановление потока по cursor.
+    pub cursor: bool,
+    /// Idempotency key.
+    pub idempotency: bool,
+}
+
+impl Default for Features {
+    fn default() -> Self {
+        Self {
+            cancel: true,
+            cursor: true,
+            idempotency: true,
+        }
+    }
 }
 
 impl Default for Config {
@@ -44,6 +71,9 @@ impl Default for Config {
             retained_events: 1000,
             oidc: None,
             client_auth: false,
+            api_versions: (crate::API_VERSION.to_owned(), crate::API_VERSION.to_owned()),
+            min_client_version: crate::MIN_CLIENT_VERSION.to_owned(),
+            features: Features::default(),
         }
     }
 }

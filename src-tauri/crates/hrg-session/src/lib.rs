@@ -406,9 +406,15 @@ impl Actor {
         // можно только проигнорировать.
         let _ = match step {
             Step::TransportReady => self.apply(SessionEvent::TransportReady),
-            Step::Authenticated { gateway_version } => {
-                self.apply(SessionEvent::Authenticated { gateway_version })
-            }
+            Step::Authenticated {
+                gateway_version,
+                api_version,
+                features,
+            } => self.apply(SessionEvent::Authenticated {
+                gateway_version,
+                api_version,
+                features,
+            }),
             Step::LatencyHigh => self.apply(SessionEvent::LatencyHigh),
             Step::LatencyNormal => self.apply(SessionEvent::LatencyNormal),
             Step::ConnectFailed(error) => {

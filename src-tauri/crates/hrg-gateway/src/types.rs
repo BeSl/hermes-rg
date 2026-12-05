@@ -17,6 +17,16 @@ pub struct VersionRange {
     pub max: String,
 }
 
+/// Требования шлюза из ответа `409 VERSION_INCOMPATIBLE`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VersionRequirement {
+    /// Минимальная версия клиента (SemVer).
+    pub min_client_version: String,
+    /// Версии протокола, которые поддерживает шлюз.
+    pub api_versions: VersionRange,
+}
+
 /// Метод входа.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

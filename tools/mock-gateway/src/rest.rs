@@ -16,7 +16,7 @@ use time::OffsetDateTime;
 use crate::commands::{self, Execution, ExecutionStatus};
 use crate::problem::{Problem, REQUEST_ID, json_response, set_request_id};
 use crate::state::{Gateway, Insert, Record, TOPICS};
-use crate::{API_VERSION, MIN_CLIENT_VERSION, format_time, now_rfc3339};
+use crate::{format_time, now_rfc3339};
 
 /// Какие проверки нужны маршруту.
 #[derive(Debug, Clone, Copy)]
@@ -102,9 +102,11 @@ pub(crate) async fn guard(
     if need.version {
         let version = headers
             .get("hermes-api-version")
-            .and_then(|v| v.to_str().ok());
-        if version != Some(API_VERSION) {
-            return Err(version_incompatible(&request_id));
+            .and_then(|v| v.to_str().ok())
+            .and_then(parse_api_version);
+        let (min, max) = supported(gw);
+        if !version.is_some_and(|v| min <= v && v <= max) {
+            return Err(version_incompatible(gw, &request_id));
         }
     }
     Ok(request_id)
@@ -124,17 +126,31 @@ fn request_id(headers: &HeaderMap) -> Result<String, Problem> {
     }
 }
 
-fn version_incompatible(request_id: &str) -> Problem {
+/// Диапазон версий протокола шлюза.
+fn supported(gw: &Gateway) -> ((u64, u64), (u64, u64)) {
+    let (min, max) = &gw.config().api_versions;
+    (
+        parse_api_version(min).unwrap_or((1, 0)),
+        parse_api_version(max).unwrap_or((1, 0)),
+    )
+}
+
+fn version_incompatible(gw: &Gateway, request_id: &str) -> Problem {
+    version_problem(gw, "нет общей версии протокола", request_id)
+}
+
+fn version_problem(gw: &Gateway, message: &str, request_id: &str) -> Problem {
+    let config = gw.config();
     Problem::new(
         StatusCode::CONFLICT,
         ErrorCode::VersionIncompatible,
-        "нет общей версии протокола",
+        message,
         request_id,
     )
-    .with("minClientVersion", json!(MIN_CLIENT_VERSION))
+    .with("minClientVersion", json!(config.min_client_version))
     .with(
         "apiVersions",
-        json!({ "min": API_VERSION, "max": API_VERSION }),
+        json!({ "min": config.api_versions.0, "max": config.api_versions.1 }),
     )
 }
 
@@ -167,10 +183,10 @@ pub(crate) async fn capabilities(
     };
     let body = json!({
         "gateway": { "name": "hermes-mock-gateway", "version": env!("CARGO_PKG_VERSION") },
-        "apiVersions": { "min": API_VERSION, "max": API_VERSION },
-        "minClientVersion": MIN_CLIENT_VERSION,
+        "apiVersions": { "min": gw.config().api_versions.0, "max": gw.config().api_versions.1 },
+        "minClientVersion": gw.config().min_client_version,
         "auth": auth,
-        "features": { "cancel": true, "cursor": true, "idempotency": true },
+        "features": gw.config().features,
         "heartbeat": { "intervalSeconds": 15, "degradedLatencyMs": 1000 },
         "topics": TOPICS,
         "limits": { "requestsPerSecond": 50 },
@@ -214,13 +230,18 @@ pub(crate) async fn handshake(
         .ok_or_else(|| invalid("/apiVersions/min", "ожидается MAJOR.MINOR".to_owned()))?;
     let max = parse_api_version(&request.api_versions.max)
         .ok_or_else(|| invalid("/apiVersions/max", "ожидается MAJOR.MINOR".to_owned()))?;
-    let ours = parse_api_version(API_VERSION).unwrap_or((1, 0));
-    let min_client = parse_semver(MIN_CLIENT_VERSION).unwrap_or((0, 0, 0));
-    if !(min <= ours && ours <= max) || client < min_client {
-        return Err(version_incompatible(&request_id));
+    let min_client = parse_semver(&gw.config().min_client_version).unwrap_or((0, 0, 0));
+    if client < min_client {
+        return Err(version_problem(&gw, "клиент устарел", &request_id));
+    }
+    // Наибольшая общая версия протокола.
+    let (ours_min, ours_max) = supported(&gw);
+    let chosen = max.min(ours_max);
+    if chosen < min.max(ours_min) {
+        return Err(version_incompatible(&gw, &request_id));
     }
     let body = json!({
-        "apiVersion": API_VERSION,
+        "apiVersion": format!("{}.{}", chosen.0, chosen.1),
         "gatewayVersion": env!("CARGO_PKG_VERSION"),
         "sessionId": uuid::Uuid::new_v4().to_string(),
     });

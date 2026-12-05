@@ -15,8 +15,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hrg_core::ErrorCode;
+use hrg_core::session::GatewayFeatures;
 use hrg_gateway::{
-    Credentials, EventStream, GatewayAdapter, GatewayError, Heartbeat, StreamMessage,
+    Capabilities, Credentials, EventStream, GatewayAdapter, GatewayError, Heartbeat, StreamMessage,
+    client_api_versions, highest_common_api_version,
 };
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Instant, MissedTickBehavior};
@@ -44,7 +46,11 @@ const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 #[derive(Debug)]
 pub(crate) enum Step {
     TransportReady,
-    Authenticated { gateway_version: String },
+    Authenticated {
+        gateway_version: String,
+        api_version: String,
+        features: GatewayFeatures,
+    },
     ConnectFailed(GatewayError),
     LatencyHigh,
     LatencyNormal,
@@ -100,6 +106,7 @@ pub(crate) async fn run(attempt: Attempt) {
     };
     let establish = async {
         let capabilities = adapter.capabilities().await?;
+        check_versions(&capabilities)?;
         reporter.send(Step::TransportReady).await;
         let mut sso = match auth {
             Auth::Static(Some(credentials)) => {
@@ -118,14 +125,19 @@ pub(crate) async fn run(attempt: Attempt) {
             (result, _) => result?,
         };
         let stream = adapter.open_stream().await?;
-        Ok::<_, GatewayError>((
-            capabilities.heartbeat,
-            handshake.gateway_version,
-            stream,
-            sso,
-        ))
+        let features = capabilities.features;
+        let negotiated = Negotiated {
+            gateway_version: handshake.gateway_version,
+            api_version: handshake.api_version,
+            features: GatewayFeatures {
+                cancel: features.cancel,
+                cursor: features.cursor,
+                idempotency: features.idempotency,
+            },
+        };
+        Ok::<_, GatewayError>((capabilities.heartbeat, negotiated, stream, sso))
     };
-    let (heartbeat, gateway_version, mut stream, mut sso) = tokio::select! {
+    let (heartbeat, negotiated, mut stream, mut sso) = tokio::select! {
         // Сигнал или завершённый actor: подключение больше не нужно.
         _ = &mut stop => return,
         result = establish => match result {
@@ -136,7 +148,13 @@ pub(crate) async fn run(attempt: Attempt) {
             }
         },
     };
-    reporter.send(Step::Authenticated { gateway_version }).await;
+    reporter
+        .send(Step::Authenticated {
+            gateway_version: negotiated.gateway_version,
+            api_version: negotiated.api_version,
+            features: negotiated.features,
+        })
+        .await;
     let link = Link {
         adapter: adapter.as_ref(),
         reporter: &reporter,
@@ -149,6 +167,32 @@ pub(crate) async fn run(attempt: Attempt) {
         }
         Exit::Lost(error) => reporter.send(Step::Lost(error)).await,
     }
+}
+
+/// Итог рукопожатия для снимка сессии.
+struct Negotiated {
+    gateway_version: String,
+    api_version: String,
+    features: GatewayFeatures,
+}
+
+/// Есть ли общая версия протокола с шлюзом (spec `version-compatibility`):
+/// без неё сессия становится `incompatible` до рукопожатия и команд.
+/// Минимальную версию клиента проверяет шлюз в рукопожатии.
+fn check_versions(capabilities: &Capabilities) -> Result<(), GatewayError> {
+    let ours = client_api_versions();
+    let theirs = &capabilities.api_versions;
+    if highest_common_api_version(&ours, theirs).is_some() {
+        return Ok(());
+    }
+    Err(GatewayError::new(
+        ErrorCode::VersionIncompatible,
+        format!(
+            "Нет общей версии протокола: шлюз поддерживает {}–{}, Hermes RG — {}–{}. \
+             Обновите Hermes RG или шлюз.",
+            theirs.min, theirs.max, ours.min, ours.max
+        ),
+    ))
 }
 
 enum Exit {
