@@ -144,17 +144,21 @@ impl ProxyMode {
 
 /// Маршрут до `config.base_url`.
 pub(crate) async fn resolve(config: &GatewayConfig) -> Result<Route> {
+    resolve_for(config, &config.base_url).await
+}
+
+/// Маршрут до произвольного адреса (например, IdP) по настройкам прокси профиля.
+pub(crate) async fn resolve_for(config: &GatewayConfig, target: &Url) -> Result<Route> {
     match &config.proxy {
         ProxyMode::None => Ok(Route::Direct),
         ProxyMode::Explicit { url, credentials } => {
             ProxyEndpoint::new(url.clone(), credentials.clone()).map(Route::Proxy)
         }
-        ProxyMode::System => system(config).await,
+        ProxyMode::System => system(config, target).await,
     }
 }
 
-async fn system(config: &GatewayConfig) -> Result<Route> {
-    let target = &config.base_url;
+async fn system(config: &GatewayConfig, target: &Url) -> Result<Route> {
     if is_loopback(target) {
         return Ok(Route::Direct);
     }
@@ -179,7 +183,7 @@ async fn system(config: &GatewayConfig) -> Result<Route> {
     Ok(Route::Direct)
 }
 
-fn is_loopback(target: &Url) -> bool {
+pub(crate) fn is_loopback(target: &Url) -> bool {
     match target.host() {
         Some(Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
         Some(Host::Ipv4(ip)) => ip.is_loopback(),

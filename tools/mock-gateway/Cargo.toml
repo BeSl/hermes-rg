@@ -15,17 +15,21 @@ path = "src/main.rs"
 
 [dependencies]
 axum = { version = "0.8.9", features = ["ws"] }
+base64 = "0.22.1"
 futures-util = { version = "0.3.34", default-features = false, features = ["std", "sink"] }
 hrg-core.workspace = true
 # Без HTTP-резолвера: схемы команд локальные, а TLS-провайдер aws-lc не нужен.
 jsonschema = { version = "0.64.1", default-features = false }
 rcgen = "0.14.10"
+# Подпись ID-токенов mock-IdP (Ed25519) и хеши PKCE/at_hash.
+ring = "0.17.14"
 serde.workspace = true
 serde_json.workspace = true
 time = { version = "0.3.55", features = ["formatting"] }
 tokio = { version = "1.54.1", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 # Провайдер ring: aws-lc на Windows требует CMake и NASM.
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["logging", "ring", "tls12"] }
+url = "2.5.9"
 uuid = { version = "1.29.3", features = ["v4"] }
 
 [dev-dependencies]

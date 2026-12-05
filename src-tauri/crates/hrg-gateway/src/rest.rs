@@ -92,16 +92,7 @@ impl RestGateway {
         self.transport
             .get_or_try_init(|| async {
                 let route = proxy::resolve(&self.config).await?;
-                let mut builder = reqwest::Client::builder()
-                    .tls_backend_preconfigured((*self.tls).clone())
-                    .connect_timeout(self.config.connect_timeout)
-                    .timeout(self.config.request_timeout)
-                    .user_agent(format!("{CLIENT_NAME}/{}", self.config.client_version));
-                builder = match &route {
-                    Route::Direct => builder.no_proxy(),
-                    Route::Proxy(endpoint) => builder.proxy(endpoint.reqwest_proxy()?),
-                };
-                let http = builder
+                let http = client_builder(&self.config, &self.tls, &route)?
                     .build()
                     .map_err(|e| GatewayError::new(ErrorCode::Internal, describe(&e)))?;
                 Ok((route, http))
@@ -206,6 +197,23 @@ impl RestGateway {
     }
 }
 
+/// HTTP-клиент с общей конфигурацией TLS, таймаутами профиля и маршрутом.
+pub(crate) fn client_builder(
+    config: &GatewayConfig,
+    tls: &Arc<rustls::ClientConfig>,
+    route: &Route,
+) -> Result<reqwest::ClientBuilder> {
+    let builder = reqwest::Client::builder()
+        .tls_backend_preconfigured((**tls).clone())
+        .connect_timeout(config.connect_timeout)
+        .timeout(config.request_timeout)
+        .user_agent(format!("{CLIENT_NAME}/{}", config.client_version));
+    Ok(match route {
+        Route::Direct => builder.no_proxy(),
+        Route::Proxy(endpoint) => builder.proxy(endpoint.reqwest_proxy()?),
+    })
+}
+
 /// Тело `POST /v1/handshake`.
 pub(crate) fn handshake_request(client_version: &str) -> Value {
     json!({
@@ -223,7 +231,7 @@ fn parse<T: DeserializeOwned>(body: &[u8], request_id: &str) -> Result<T> {
 
 /// Сбой транспорта. Через прокси недоступность сети означает недоступность
 /// самого прокси (имя шлюза разрешает прокси) — `PROXY_FAILED`.
-fn transport(error: &reqwest::Error, request_id: &str, via_proxy: bool) -> GatewayError {
+pub(crate) fn transport(error: &reqwest::Error, request_id: &str, via_proxy: bool) -> GatewayError {
     let fallback = if error.is_connect() {
         ErrorCode::NetworkUnreachable
     } else {
@@ -254,6 +262,7 @@ impl GatewayAdapter for RestGateway {
         let mut state = self.state();
         match credentials {
             Credentials::Token(token) => state.token = Some(token),
+            Credentials::Oidc(tokens) => state.token = Some(tokens.access_token),
         }
         Ok(())
     }

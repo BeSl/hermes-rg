@@ -9,7 +9,9 @@
 //! TLS (системные корни, SPKI pinning) и прокси (системный с PAC/WPAD или
 //! явный) — design.md D5, модули `tls` и `proxy`.
 //!
-//! Вне этого модуля (задачи 5.3–5.9): SSO и mTLS, машина состояний сессии,
+//! Корпоративный SSO (OIDC + PKCE, loopback-redirect) — модуль `oidc`.
+//!
+//! Вне этого модуля (задачи 5.4–5.9): mTLS, машина состояний сессии,
 //! heartbeat и переподключение, обновление токена, дедупликация событий и буфер.
 
 // `unsafe` разрешён только в `proxy::winhttp` (FFI WinHTTP).
@@ -22,6 +24,7 @@ use async_trait::async_trait;
 use url::Url;
 
 mod error;
+mod oidc;
 mod proxy;
 mod rest;
 mod stream;
@@ -32,6 +35,7 @@ pub mod types;
 mod contract;
 
 pub use error::{FieldError, GatewayError};
+pub use oidc::{OidcLogin, OidcTokens, oidc_parameters};
 pub use proxy::{ProxyCredentials, ProxyMode};
 pub use rest::RestGateway;
 pub use rustls::pki_types::CertificateDer;

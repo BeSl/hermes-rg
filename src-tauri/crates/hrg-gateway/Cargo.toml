@@ -16,6 +16,7 @@ http = "1.6.0"
 # Разбор переменных окружения прокси (HTTP(S)_PROXY, ALL_PROXY, NO_PROXY) — тот же
 # разборщик, что у reqwest, без системной части (WinHTTP вызывается напрямую).
 hyper-util = { version = "0.1.21", default-features = false, features = ["client-proxy"] }
+openidconnect = { version = "4.1.0", default-features = false }
 # Без TLS по умолчанию: готовая конфигурация rustls с провайдером ring передаётся
 # через `tls_backend_preconfigured` (aws-lc на Windows требует CMake и NASM).
 percent-encoding = "2.3.2"
@@ -27,7 +28,7 @@ secrecy = "0.10.3"
 serde.workspace = true
 serde_json.workspace = true
 thiserror = "2.0.21"
-tokio = { version = "1.54.1", features = ["io-util", "net", "rt", "sync", "time"] }
+tokio = { version = "1.54.1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["logging", "ring", "tls12"] }
 # Только рукопожатие: TCP и TLS для WSS открывает сам адаптер (общая конфигурация rustls).
 tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }

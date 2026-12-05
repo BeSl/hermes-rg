@@ -26,6 +26,8 @@ pub struct Config {
     pub async_command_duration: Duration,
     /// Сколько последних событий темы доступно для повтора по cursor.
     pub retained_events: usize,
+    /// Параметры IdP: если заданы, шлюз сообщает методы `token` и `oidc`.
+    pub oidc: Option<crate::idp::OidcParams>,
 }
 
 impl Default for Config {
@@ -34,6 +36,7 @@ impl Default for Config {
             token: "mock-token".to_owned(),
             async_command_duration: Duration::from_secs(2),
             retained_events: 1000,
+            oidc: None,
         }
     }
 }

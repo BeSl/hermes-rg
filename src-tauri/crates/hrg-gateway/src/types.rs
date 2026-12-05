@@ -146,11 +146,13 @@ pub struct CurrentUser {
 
 /// Учётные данные для входа.
 ///
-/// SSO и mTLS добавляются в задачах 5.3–5.4.
+/// mTLS добавляется в задаче 5.4.
 #[derive(Debug, Clone)]
 pub enum Credentials {
     /// Токен доступа (Bearer).
     Token(SecretString),
+    /// Токены корпоративного SSO (OIDC); на шлюз отправляется access-токен.
+    Oidc(crate::OidcTokens),
 }
 
 /// Уровень риска команды.

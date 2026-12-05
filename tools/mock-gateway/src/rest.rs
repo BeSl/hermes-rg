@@ -148,11 +148,15 @@ pub(crate) async fn capabilities(
     headers: HeaderMap,
 ) -> Result<Response, Problem> {
     let request_id = guard(&gw, &headers, Need::PUBLIC).await?;
+    let auth = match &gw.config().oidc {
+        Some(oidc) => json!({ "methods": ["token", "oidc"], "oidc": oidc }),
+        None => json!({ "methods": ["token"] }),
+    };
     let body = json!({
         "gateway": { "name": "hermes-mock-gateway", "version": env!("CARGO_PKG_VERSION") },
         "apiVersions": { "min": API_VERSION, "max": API_VERSION },
         "minClientVersion": MIN_CLIENT_VERSION,
-        "auth": { "methods": ["token"] },
+        "auth": auth,
         "features": { "cancel": true, "cursor": true, "idempotency": true },
         "heartbeat": { "intervalSeconds": 15, "degradedLatencyMs": 1000 },
         "topics": TOPICS,
