@@ -3,6 +3,7 @@
 //! Доменная логика живёт в крейтах `crates/hrg-*`; здесь только тонкий слой
 //! команд, которые UI вызывает через сгенерированные привязки `src/bindings.ts`.
 
+pub mod feed;
 pub mod profiles;
 
 use std::collections::BTreeMap;

@@ -24,13 +24,20 @@
 //! учётные данные и отзывает токен на шлюзе; ошибка отзыва возвращается
 //! как предупреждение и не мешает локальной очистке.
 //!
-//! Вне этого крейта пока (задачи 5.8–5.9): подписки на темы, дедупликация
-//! событий и буфер.
+//! Лента событий ([`feed`], spec `event-stream`): оператор выбирает темы
+//! ([SessionHandle::set_topics]); задача подключения подписывается на те из
+//! них, что есть в каталоге шлюза, восстанавливает подписки после
+//! переподключения с последнего полученного sequence, отбрасывает дубликаты
+//! и отмечает разрывы. Новые записи уходят приёмникам пачками
+//! ([SessionHandle::attach_feed]), история — страницами
+//! ([SessionHandle::feed_page]).
 
 mod backoff;
 mod connection;
+pub mod feed;
 mod tokens;
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -44,9 +51,14 @@ use tokio::time::Instant;
 
 pub use backoff::{Backoff, random_unit};
 pub use connection::{DEFAULT_HEARTBEAT_INTERVAL, MISSED_HEARTBEATS_LIMIT};
+pub use feed::{
+    FEED_BATCH_MAX, FEED_CAPACITY, FEED_FLUSH_INTERVAL, FEED_PAGE_MAX, FeedBatch, FeedEntry,
+    FeedItem, FeedPage, FeedSink, FeedStats,
+};
 pub use tokens::{REFRESH_MARGIN, REFRESH_RETRY, TokenManager};
 
 use connection::{Attempt, Auth, Progress, Step};
+use feed::FeedShared;
 use hrg_gateway::GatewayError;
 
 /// Сколько ждать отзыва токена при выходе.
@@ -128,6 +140,7 @@ enum Command {
 pub struct SessionHandle {
     profile_id: Arc<str>,
     commands: mpsc::Sender<Command>,
+    feed: Arc<FeedShared>,
 }
 
 impl SessionHandle {
@@ -177,7 +190,9 @@ impl SessionHandle {
         let (commands, inbox) = mpsc::channel(32);
         let (progress_tx, progress) = mpsc::channel(8);
         let (deltas, _) = broadcast::channel(DELTA_BUFFER);
+        let feed = Arc::new(FeedShared::new());
         let actor = Actor {
+            feed: Arc::clone(&feed),
             machine: SessionMachine::new(profile_id.clone(), now_ms()),
             adapter,
             auth,
@@ -192,7 +207,57 @@ impl SessionHandle {
         Self {
             profile_id: profile_id.into(),
             commands,
+            feed,
         }
+    }
+
+    /// Выбирает темы ленты (экраны событий и логов). Подписка выполняется
+    /// только на темы из каталога шлюза; в установленной сессии — сразу,
+    /// иначе после подключения. Позиция снятой с выбора темы забывается.
+    pub fn set_topics<I, S>(&self, topics: I)
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.feed
+            .set_topics(topics.into_iter().map(Into::into).collect());
+    }
+
+    /// Выбранные темы ленты.
+    #[must_use]
+    pub fn topics(&self) -> BTreeSet<String> {
+        self.feed.topics()
+    }
+
+    /// Темы из каталога шлюза (по последнему подключению).
+    #[must_use]
+    pub fn available_topics(&self) -> Vec<String> {
+        self.feed.catalog()
+    }
+
+    /// Добавляет приёмник пачек новых записей ленты (Tauri-хост — `Channel`).
+    /// Приёмник получает записи, пришедшие после добавления; более ранние —
+    /// через [`SessionHandle::feed_page`].
+    pub fn attach_feed(&self, sink: FeedSink) {
+        self.feed.attach(sink);
+    }
+
+    /// Страница истории ленты с записи `from_id`.
+    #[must_use]
+    pub fn feed_page(&self, from_id: u64, limit: usize) -> FeedPage {
+        self.feed.feed().page(from_id, limit)
+    }
+
+    /// Счётчики ленты.
+    #[must_use]
+    pub fn feed_stats(&self) -> FeedStats {
+        self.feed.feed().stats()
+    }
+
+    /// Последний полученный `sequence` темы.
+    #[must_use]
+    pub fn feed_cursor(&self, topic: &str) -> Option<u64> {
+        self.feed.feed().cursor(topic)
     }
 
     /// ID профиля сессии.
@@ -298,6 +363,7 @@ impl SessionHandle {
 
 struct Actor {
     machine: SessionMachine,
+    feed: Arc<FeedShared>,
     adapter: Arc<dyn GatewayAdapter>,
     auth: Auth,
     options: SessionOptions,
@@ -469,6 +535,7 @@ impl Actor {
             attempt: self.attempt,
             adapter: Arc::clone(&self.adapter),
             auth: self.auth.clone(),
+            feed: Arc::clone(&self.feed),
             progress: self.progress_tx.clone(),
             stop,
         }));

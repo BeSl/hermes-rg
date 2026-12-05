@@ -11,6 +11,8 @@ publish.workspace = true
 hrg-core.workspace = true
 fastrand = "2.5.0"
 hrg-gateway = { path = "../hrg-gateway" }
+hrg-redact.workspace = true
+serde.workspace = true
 tokio = { version = "1.54.1", features = ["macros", "rt", "sync", "time"] }
 
 [dev-dependencies]

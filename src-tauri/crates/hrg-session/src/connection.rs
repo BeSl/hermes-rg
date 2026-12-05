@@ -9,8 +9,13 @@
 //! установленной сессии — по таймеру, не прерывая соединение; после ответа
 //! `AUTH_TOKEN_EXPIRED`. Отказ IdP — потеря соединения с кодом отказа
 //! (`AUTH_FAILED` → `auth_required`, без повторов).
+//!
+//! В установленной сессии задача ведёт ленту ([`crate::feed`]): подписывается
+//! на выбранные темы из каталога шлюза (после переподключения — с последнего
+//! полученного `sequence`), передаёт ленте события и разрывы и раз в
+//! [`FEED_FLUSH_INTERVAL`] отдаёт накопленное пачкой.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -18,11 +23,12 @@ use hrg_core::ErrorCode;
 use hrg_core::session::GatewayFeatures;
 use hrg_gateway::{
     Capabilities, Credentials, EventStream, GatewayAdapter, GatewayError, Heartbeat, StreamMessage,
-    client_api_versions, highest_common_api_version,
+    TopicCursor, client_api_versions, highest_common_api_version,
 };
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Instant, MissedTickBehavior};
 
+use crate::feed::{FEED_BATCH_MAX, FEED_FLUSH_INTERVAL, FeedShared};
 use crate::tokens::{Deadlines, REFRESH_RETRY, TokenManager};
 use crate::wait_until;
 
@@ -69,6 +75,7 @@ pub(crate) struct Attempt {
     pub attempt: u64,
     pub adapter: Arc<dyn GatewayAdapter>,
     pub auth: Auth,
+    pub feed: Arc<FeedShared>,
     pub progress: mpsc::Sender<Progress>,
     pub stop: oneshot::Receiver<()>,
 }
@@ -97,6 +104,7 @@ pub(crate) async fn run(attempt: Attempt) {
         attempt,
         adapter,
         auth,
+        feed,
         progress,
         mut stop,
     } = attempt;
@@ -135,6 +143,7 @@ pub(crate) async fn run(attempt: Attempt) {
                 idempotency: features.idempotency,
             },
         };
+        feed.set_catalog(capabilities.topics);
         Ok::<_, GatewayError>((capabilities.heartbeat, negotiated, stream, sso))
     };
     let (heartbeat, negotiated, mut stream, mut sso) = tokio::select! {
@@ -159,8 +168,14 @@ pub(crate) async fn run(attempt: Attempt) {
         adapter: adapter.as_ref(),
         reporter: &reporter,
         sso: sso.as_mut(),
+        feed: &feed,
+        cursor: negotiated.features.cursor,
     };
-    match watch(stream.as_mut(), heartbeat, link, &mut stop).await {
+    let exit = watch(stream.as_mut(), heartbeat, link, &mut stop).await;
+    // Подписки восстанавливаются в следующем потоке; полученное уходит в UI.
+    feed.feed().disconnected();
+    feed.flush();
+    match exit {
         Exit::Stopped => {
             // Обрыв при закрытии не важен: сессия уже `disconnected`.
             let _ = tokio::time::timeout(CLOSE_TIMEOUT, stream.close()).await;
@@ -248,6 +263,57 @@ struct Link<'a> {
     adapter: &'a dyn GatewayAdapter,
     reporter: &'a Reporter,
     sso: Option<&'a mut Sso>,
+    feed: &'a FeedShared,
+    /// Шлюз поддерживает продолжение потока по cursor.
+    cursor: bool,
+}
+
+/// Приводит подписки потока к выбранным оператором темам из каталога шлюза.
+/// Новые темы запрашиваются с последнего полученного `sequence`.
+async fn sync_topics(
+    stream: &mut dyn EventStream,
+    feed: &FeedShared,
+    cursor: bool,
+) -> Result<(), GatewayError> {
+    let catalog = feed.catalog();
+    let desired: BTreeSet<String> = feed
+        .topics()
+        .into_iter()
+        .filter(|topic| catalog.contains(topic))
+        .collect();
+    let (removed, requests) = {
+        let mut state = feed.feed();
+        let removed = state.retain(&desired);
+        let requests: Vec<TopicCursor> = desired
+            .iter()
+            .filter(|topic| !state.active().contains(*topic))
+            .map(|topic| state.resume(topic, cursor))
+            .collect();
+        (removed, requests)
+    };
+    if !removed.is_empty() {
+        stream.unsubscribe(&removed).await?;
+    }
+    if requests.is_empty() {
+        return Ok(());
+    }
+    // Отклонённые темы остаются без подписки до следующего изменения выбора.
+    let outcome = stream.subscribe(&requests).await?;
+    feed.feed().subscribed(&outcome.confirmed, &requests);
+    Ok(())
+}
+
+/// [`sync_topics`] под сигналом остановки: `None` — сессию остановили.
+async fn sync_or_stop(
+    stream: &mut dyn EventStream,
+    feed: &FeedShared,
+    cursor: bool,
+    stop: &mut oneshot::Receiver<()>,
+) -> Option<Result<(), GatewayError>> {
+    tokio::select! {
+        _ = &mut *stop => None,
+        result = sync_topics(stream, feed, cursor) => Some(result),
+    }
 }
 
 /// Обновление токена под сигналом остановки: `None` — сессию остановили.
@@ -275,7 +341,18 @@ async fn watch(
         adapter,
         reporter,
         mut sso,
+        feed,
+        cursor,
     } = link;
+    let mut selected = feed.watch_topics();
+    selected.mark_unchanged();
+    match sync_or_stop(stream, feed, cursor, stop).await {
+        None => return Exit::Stopped,
+        Some(Err(error)) => return Exit::Lost(error),
+        Some(Ok(())) => {}
+    }
+    let mut flush = tokio::time::interval(FEED_FLUSH_INTERVAL);
+    flush.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut refresh_at = sso.as_ref().and_then(|s| s.deadlines).map(|d| d.refresh_at);
     let interval = match params.interval_seconds {
         0 => DEFAULT_HEARTBEAT_INTERVAL,
@@ -293,6 +370,15 @@ async fn watch(
     loop {
         tokio::select! {
             _ = &mut *stop => return Exit::Stopped,
+            _ = flush.tick() => feed.flush(),
+            Ok(()) = selected.changed() => {
+                selected.mark_unchanged();
+                match sync_or_stop(stream, feed, cursor, stop).await {
+                    None => return Exit::Stopped,
+                    Some(Err(error)) => return Exit::Lost(error),
+                    Some(Ok(())) => {}
+                }
+            }
             () = wait_until(refresh_at) => {
                 let Some(sso) = sso.as_deref_mut() else {
                     refresh_at = None;
@@ -374,7 +460,19 @@ async fn watch(
                         reporter.send(step).await;
                     }
                 }
-                // События и подписки на темы — задача 5.8.
+                Some(Ok(StreamMessage::Event(event))) => {
+                    let full = {
+                        let mut state = feed.feed();
+                        state.event(event);
+                        state.pending() >= FEED_BATCH_MAX
+                    };
+                    if full {
+                        feed.flush();
+                    }
+                }
+                Some(Ok(StreamMessage::Gap(gap))) => feed.feed().gap(&gap),
+                // Подтверждения подписок обрабатывает `sync_topics`; ошибки без
+                // `replyTo` и неизвестные сообщения поток не прерывают.
                 Some(Ok(_)) => {}
             },
         }
