@@ -1915,6 +1915,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "hrg-session"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "hrg-core",
+ "hrg-gateway",
+ "mock-gateway",
+ "secrecy",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "hrg-store"
 version = "0.1.0"
 dependencies = [

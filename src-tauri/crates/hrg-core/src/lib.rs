@@ -11,6 +11,7 @@ pub mod audit;
 pub mod error;
 pub mod hermes;
 pub mod profile;
+pub mod session;
 
 pub use error::ErrorCode;
 
