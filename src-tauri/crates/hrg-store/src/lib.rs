@@ -49,6 +49,10 @@ pub fn migrations() -> Result<Vec<Migration>, StoreError> {
             "V4__connect_on_launch",
             include_str!("../migrations/V4__connect_on_launch.sql"),
         ),
+        (
+            "V5__login_required",
+            include_str!("../migrations/V5__login_required.sql"),
+        ),
     ]
     .into_iter()
     .map(|(name, sql)| {

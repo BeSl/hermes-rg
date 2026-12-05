@@ -1,0 +1,23 @@
+{
+  "version": 2,
+  "primary": "gw-eu",
+  "launchMode": "primary",
+  "lastUsed": "gw-eu",
+  "connections": [
+    { "id": "local", "kind": "local", "label": "Этот ПК" },
+    {
+      "id": "gw-eu",
+      "kind": "remote",
+      "label": "Prod EU",
+      "url": "https://gw-eu.example.com",
+      "authMode": "oauth"
+    },
+    {
+      "id": "stage",
+      "kind": "remote",
+      "label": "Stage",
+      "url": "wss://stage.example.com/ws",
+      "authMode": "oauth"
+    }
+  ]
+}

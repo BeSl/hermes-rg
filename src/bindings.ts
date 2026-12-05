@@ -38,6 +38,19 @@ export const commands = {
 	profileActive: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("profile_active", undefined, options),
 	/**  Выбирает активный профиль (`null` — снять выбор). */
 	profileSetActive: (id: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("profile_set_active", { id }, options),
+	/**
+	 *  Dry-run импорта профилей Hermes Desktop: отчёт по тексту файла
+	 *  конфигурации. Ничего не сохраняет.
+	 * 
+	 *  UI читает выбранный оператором файл сам и передаёт только его текст: путь к
+	 *  файлу Hermes в бэкенд не попадает, поэтому изменить файл невозможно.
+	 */
+	profilesImportPreview: (content: string, options?: InvokeOptions) => __TAURI_INVOKE<ImportReport_Serialize>("profiles_import_preview", { content }, options),
+	/**
+	 *  Импортирует профили Hermes Desktop после подтверждения dry-run отчёта.
+	 *  Профили создаются с отметкой «Требуется вход», секреты не переносятся.
+	 */
+	profilesImport: (content: string, options?: InvokeOptions) => __TAURI_INVOKE<ImportResult_Serialize>("profiles_import", { content }, options),
 };
 
 /* Constants */
@@ -162,6 +175,107 @@ export type FieldError = {
 	message: string,
 };
 
+/**  Формат файла Hermes. */
+export type HermesFormat = 
+/**  Реестр подключений (`connections.json`, `gateway-connections.json`). */
+"registry" | 
+/**  Старый файл одного подключения (`connection.json`). */
+"legacy";
+
+/**  Строка dry-run отчёта. */
+export type ImportItem = ImportItem_Serialize | ImportItem_Deserialize;
+
+/**  Строка dry-run отчёта. */
+export type ImportItem_Deserialize = {
+	/**  Имя подключения в Hermes (подпись или хост). */
+	sourceName: string,
+	/**  URL шлюза после нормализации или как в файле, если он некорректен. */
+	url?: string | null,
+	/**  Метод входа. */
+	authMethod?: AuthMethod | null,
+	/**  Итог. */
+	status: ImportStatus,
+	/**  Имя создаваемого профиля (для `create` и `conflict`). */
+	targetName?: string | null,
+	/**  Причина пропуска или предупреждение. */
+	reason?: string | null,
+};
+
+/**  Строка dry-run отчёта. */
+export type ImportItem_Serialize = {
+	/**  Имя подключения в Hermes (подпись или хост). */
+	sourceName: string,
+	/**  URL шлюза после нормализации или как в файле, если он некорректен. */
+	url: string | null,
+	/**  Метод входа. */
+	authMethod: AuthMethod | null,
+	/**  Итог. */
+	status: ImportStatus,
+	/**  Имя создаваемого профиля (для `create` и `conflict`). */
+	targetName: string | null,
+	/**  Причина пропуска или предупреждение. */
+	reason: string | null,
+};
+
+/**  Dry-run отчёт импорта. */
+export type ImportReport = ImportReport_Serialize | ImportReport_Deserialize;
+
+/**  Dry-run отчёт импорта. */
+export type ImportReport_Deserialize = {
+	/**  Распознанный формат файла. */
+	format: HermesFormat,
+	/**  Записи файла в исходном порядке. */
+	items: ImportItem_Deserialize[],
+	/**  Число профилей, которые будут созданы под исходным именем. */
+	create: number,
+	/**  Число пропущенных записей. */
+	skip: number,
+	/**  Число конфликтов имён. */
+	conflict: number,
+};
+
+/**  Dry-run отчёт импорта. */
+export type ImportReport_Serialize = {
+	/**  Распознанный формат файла. */
+	format: HermesFormat,
+	/**  Записи файла в исходном порядке. */
+	items: ImportItem_Serialize[],
+	/**  Число профилей, которые будут созданы под исходным именем. */
+	create: number,
+	/**  Число пропущенных записей. */
+	skip: number,
+	/**  Число конфликтов имён. */
+	conflict: number,
+};
+
+/**  Итог импорта. */
+export type ImportResult = ImportResult_Serialize | ImportResult_Deserialize;
+
+/**  Итог импорта. */
+export type ImportResult_Deserialize = {
+	/**  Отчёт на момент импорта. */
+	report: ImportReport_Deserialize,
+	/**  Созданные профили. */
+	profiles: Profile_Deserialize[],
+};
+
+/**  Итог импорта. */
+export type ImportResult_Serialize = {
+	/**  Отчёт на момент импорта. */
+	report: ImportReport_Serialize,
+	/**  Созданные профили. */
+	profiles: Profile_Serialize[],
+};
+
+/**  Что произойдёт с записью файла при импорте. */
+export type ImportStatus = 
+/**  Профиль будет создан под исходным именем. */
+"create" | 
+/**  Имя занято: профиль будет создан с суффиксом « (Hermes)». */
+"conflict" | 
+/**  Запись не импортируется; причина — в `reason`. */
+"skip";
+
 /**  Сохранённый профиль шлюза. */
 export type Profile = Profile_Serialize | Profile_Deserialize;
 
@@ -258,6 +372,12 @@ export type Profile_Deserialize = {
 	note?: string | null,
 	/**  «Подключаться при запуске». */
 	connectOnLaunch: boolean,
+	/**
+	 *  «Требуется вход»: профиль импортирован без учётных данных
+	 *  (spec `gateway-profiles`, «Импорт профилей Hermes»). Снимается после
+	 *  успешного входа (группа задач 5).
+	 */
+	loginRequired: boolean,
 	/**  Время создания (RFC 3339, UTC). */
 	createdAt: string,
 	/**  Время последнего изменения (RFC 3339, UTC). */
@@ -280,6 +400,12 @@ export type Profile_Serialize = {
 	note: string | null,
 	/**  «Подключаться при запуске». */
 	connectOnLaunch: boolean,
+	/**
+	 *  «Требуется вход»: профиль импортирован без учётных данных
+	 *  (spec `gateway-profiles`, «Импорт профилей Hermes»). Снимается после
+	 *  успешного входа (группа задач 5).
+	 */
+	loginRequired: boolean,
 	/**  Время создания (RFC 3339, UTC). */
 	createdAt: string,
 	/**  Время последнего изменения (RFC 3339, UTC). */

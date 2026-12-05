@@ -229,6 +229,7 @@ fn profile_table_has_no_secret_columns() {
             "created_at",
             "updated_at",
             "connect_on_launch",
+            "login_required",
         ]
     );
 }

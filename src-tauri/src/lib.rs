@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use hrg_core::hermes::{ImportReport, ImportResult};
 use hrg_core::profile::{Profile, ProfileDraft, ProfileError, ProfileUpdate};
 use hrg_core::{AppInfo, ErrorCode};
 use hrg_plugins::protocol::{self, ProtocolConfig};
@@ -177,6 +178,31 @@ fn profile_set_active(store: State<'_, AppStore>, id: Option<String>) -> Result<
     store.with(|s| s.set_active_profile(id.as_deref()))
 }
 
+/// Dry-run импорта профилей Hermes Desktop: отчёт по тексту файла
+/// конфигурации. Ничего не сохраняет.
+///
+/// UI читает выбранный оператором файл сам и передаёт только его текст: путь к
+/// файлу Hermes в бэкенд не попадает, поэтому изменить файл невозможно.
+#[tauri::command]
+#[specta::specta]
+fn profiles_import_preview(
+    store: State<'_, AppStore>,
+    content: String,
+) -> Result<ImportReport, ProfileError> {
+    store.with(|s| s.preview_hermes_import(&content))
+}
+
+/// Импортирует профили Hermes Desktop после подтверждения dry-run отчёта.
+/// Профили создаются с отметкой «Требуется вход», секреты не переносятся.
+#[tauri::command]
+#[specta::specta]
+fn profiles_import(
+    store: State<'_, AppStore>,
+    content: String,
+) -> Result<ImportResult, ProfileError> {
+    store.with(|s| s.import_hermes(&content))
+}
+
 /// Набор IPC-команд, общий для запуска приложения и генерации привязок.
 #[must_use]
 pub fn specta_builder() -> Builder<tauri::Wry> {
@@ -190,6 +216,8 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             profile_delete,
             profile_active,
             profile_set_active,
+            profiles_import_preview,
+            profiles_import,
         ])
         // Единый перечень кодов ошибок (design.md D14) и признак `retryable`
         // для UI: тип `ErrorCode` и константа `ERROR_CODE_RETRYABLE`.

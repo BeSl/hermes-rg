@@ -28,6 +28,7 @@ function profile(id: string, name: string, url: string, tags: string[]): Profile
     tags,
     note: null,
     connectOnLaunch: false,
+    loginRequired: false,
     createdAt: "2026-12-01T10:00:00Z",
     updatedAt: "2026-12-01T10:00:00Z",
   };

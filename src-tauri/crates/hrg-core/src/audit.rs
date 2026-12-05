@@ -14,6 +14,8 @@ pub mod action {
     pub const PROFILE_UPDATE: &str = "profile.update";
     /// Удаление профиля шлюза.
     pub const PROFILE_DELETE: &str = "profile.delete";
+    /// Создание профиля импортом из Hermes Desktop.
+    pub const PROFILE_IMPORT: &str = "profile.import";
 }
 
 /// Итог действия.

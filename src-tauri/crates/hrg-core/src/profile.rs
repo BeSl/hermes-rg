@@ -101,6 +101,10 @@ pub struct Profile {
     pub note: Option<String>,
     /// «Подключаться при запуске».
     pub connect_on_launch: bool,
+    /// «Требуется вход»: профиль импортирован без учётных данных
+    /// (spec `gateway-profiles`, «Импорт профилей Hermes»). Снимается после
+    /// успешного входа (группа задач 5).
+    pub login_required: bool,
     /// Время создания (RFC 3339, UTC).
     pub created_at: String,
     /// Время последнего изменения (RFC 3339, UTC).

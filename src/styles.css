@@ -166,3 +166,33 @@ body {
 .danger {
   color: #c42b1c;
 }
+
+.badge--warning {
+  margin-inline-start: 8px;
+  color: #9d5d00;
+  font-weight: normal;
+}
+
+.dialog--wide {
+  max-width: min(760px, 92vw);
+  max-height: 86vh;
+  overflow: auto;
+}
+
+.import__table {
+  width: 100%;
+  margin-block: 12px;
+  border-collapse: collapse;
+  text-align: start;
+}
+
+.import__table th,
+.import__table td {
+  padding: 4px 8px;
+  vertical-align: top;
+  text-align: start;
+}
+
+.import__row--skip {
+  opacity: 0.7;
+}

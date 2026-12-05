@@ -1,6 +1,7 @@
 //! Профили шлюзов и выбор активного профиля (spec `gateway-profiles`).
 
 use hrg_core::audit::{AuditOutcome, action};
+use hrg_core::hermes::{self, ImportResult};
 use hrg_core::profile::{AuthMethod, Profile, ProfileDraft, ProfileError, ProfileUpdate};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::{Value, json};
@@ -12,8 +13,7 @@ use crate::{NOW, Store, StoreError};
 /// Ключ настройки с ID активного профиля.
 const ACTIVE_PROFILE_KEY: &str = "active_profile_id";
 
-const COLUMNS: &str =
-    "id, name, url, auth_method, tags, note, created_at, updated_at, connect_on_launch";
+const COLUMNS: &str = "id, name, url, auth_method, tags, note, created_at, updated_at, connect_on_launch, login_required";
 
 impl From<StoreError> for ProfileError {
     fn from(error: StoreError) -> Self {
@@ -51,6 +51,7 @@ fn read_profile(row: &Row<'_>) -> rusqlite::Result<Profile> {
         created_at: row.get(6)?,
         updated_at: row.get(7)?,
         connect_on_launch: row.get(8)?,
+        login_required: row.get(9)?,
     })
 }
 
@@ -92,6 +93,20 @@ fn tags_json(tags: &[String]) -> Result<String, ProfileError> {
     serde_json::to_string(tags).map_err(|e| ProfileError::storage(e.to_string()))
 }
 
+fn select_all(conn: &Connection) -> Result<Vec<Profile>, ProfileError> {
+    let mut stmt = conn
+        .prepare(&format!(
+            "SELECT {COLUMNS} FROM profiles ORDER BY name_key, id"
+        ))
+        .map_err(db_error)?;
+    let profiles = stmt
+        .query_map([], read_profile)
+        .map_err(db_error)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(db_error)?;
+    Ok(profiles)
+}
+
 impl Store {
     /// Все профили по имени без учёта регистра.
     ///
@@ -99,18 +114,72 @@ impl Store {
     ///
     /// `STORAGE_FAILED` при ошибке базы.
     pub fn list_profiles(&self) -> Result<Vec<Profile>, ProfileError> {
-        let mut stmt = self
-            .reader()
-            .prepare(&format!(
-                "SELECT {COLUMNS} FROM profiles ORDER BY name_key, id"
-            ))
-            .map_err(db_error)?;
-        let profiles = stmt
-            .query_map([], read_profile)
-            .map_err(db_error)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(db_error)?;
-        Ok(profiles)
+        select_all(self.reader())
+    }
+
+    /// Dry-run импорта профилей Hermes: отчёт по тексту файла. Ничего не сохраняет.
+    ///
+    /// # Errors
+    ///
+    /// `VALIDATION_FAILED`, если файл не распознан; `STORAGE_FAILED` при ошибке базы.
+    pub fn preview_hermes_import(
+        &self,
+        content: &str,
+    ) -> Result<hermes::ImportReport, ProfileError> {
+        let existing = select_all(self.reader())?;
+        Ok(hermes::plan(content, &existing)?.report)
+    }
+
+    /// Импортирует профили Hermes в одной транзакции: план строится заново по
+    /// текущему списку профилей, профили создаются с отметкой «Требуется вход»,
+    /// каждое создание пишется в аудит как `profile.import`. Если хотя бы одна
+    /// вставка не удалась, не создаётся ни один профиль.
+    ///
+    /// # Errors
+    ///
+    /// Как у [`Store::preview_hermes_import`]; `STORAGE_FAILED` в режиме только
+    /// для чтения.
+    pub fn import_hermes(&mut self, content: &str) -> Result<ImportResult, ProfileError> {
+        let tx = self.writer()?.transaction().map_err(db_error)?;
+        let existing = select_all(&tx)?;
+        let plan = hermes::plan(content, &existing)?;
+        let mut profiles = Vec::with_capacity(plan.profiles.len());
+        for valid in &plan.profiles {
+            let tags = tags_json(&valid.tags)?;
+            let profile = tx
+                .query_row(
+                    &format!(
+                        "INSERT INTO profiles \
+                         (id, name, name_key, url, auth_method, tags, note, connect_on_launch, \
+                         login_required, created_at, updated_at) \
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, 1, {NOW}, {NOW}) \
+                         RETURNING {COLUMNS}"
+                    ),
+                    params![
+                        Uuid::new_v4().to_string(),
+                        valid.name,
+                        valid.name_key,
+                        valid.url,
+                        valid.auth_method.as_str(),
+                        tags,
+                        valid.note,
+                    ],
+                    read_profile,
+                )
+                .map_err(db_error)?;
+            audit(
+                &tx,
+                action::PROFILE_IMPORT,
+                &profile,
+                audit_params(&profile),
+            )?;
+            profiles.push(profile);
+        }
+        tx.commit().map_err(db_error)?;
+        Ok(ImportResult {
+            report: plan.report,
+            profiles,
+        })
     }
 
     /// Профиль по ID.

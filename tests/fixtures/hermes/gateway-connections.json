@@ -1,0 +1,25 @@
+{
+  "version": 2,
+  "revision": 3,
+  "primary": "gw-eu",
+  "launchMode": "primary",
+  "lastUsed": "gw-eu",
+  "importedFrom": { "C:\\Users\\operator\\AppData\\Roaming\\Hermes": { "at": 1796400000000 } },
+  "connections": [
+    { "id": "local", "kind": "local", "label": "Этот ПК" },
+    {
+      "id": "gw-eu",
+      "kind": "remote",
+      "label": "Prod EU",
+      "url": "https://gw-eu.example.com",
+      "authMode": "oauth"
+    },
+    {
+      "id": "lab",
+      "kind": "remote",
+      "label": "Lab (HTTP)",
+      "url": "http://lab.example.com",
+      "authMode": "oauth"
+    }
+  ]
+}

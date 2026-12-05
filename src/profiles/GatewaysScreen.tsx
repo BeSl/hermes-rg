@@ -18,6 +18,7 @@ import {
   type SessionState,
 } from "./model";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { ImportDialog } from "./ImportDialog";
 import { ProfileForm } from "./ProfileForm";
 
 type Load = { kind: "loading" } | { kind: "ready" } | { kind: "error"; message: string };
@@ -51,6 +52,7 @@ export function GatewaysScreen({
   const [filter, setFilter] = useState<ProfileFilter>(EMPTY_FILTER);
   const [editing, setEditing] = useState<Editing>(null);
   const [deleting, setDeleting] = useState<Profile | null>(null);
+  const [importing, setImporting] = useState(false);
   const [connectionConfirm, setConnectionConfirm] = useState<ConnectionConfirm | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
@@ -146,6 +148,17 @@ export function GatewaysScreen({
     }
   }
 
+  function imported(created: Profile[]) {
+    setImporting(false);
+    setProfiles((prev) => sortProfiles([...prev, ...created]));
+    setActionError(null);
+    setNotice(
+      created.length === 1
+        ? `Импортирован шлюз «${created[0]?.name ?? ""}», требуется вход`
+        : `Импортировано шлюзов: ${created.length}, требуется вход`,
+    );
+  }
+
   async function makeActive(profile: Profile) {
     try {
       await commands.profileSetActive(profile.id);
@@ -172,6 +185,13 @@ export function GatewaysScreen({
           onClick={() => setEditing({ mode: "create" })}
         >
           Добавить шлюз
+        </button>
+        <button
+          type="button"
+          disabled={load.kind !== "ready" || editing !== null}
+          onClick={() => setImporting(true)}
+        >
+          Импорт из Hermes
         </button>
       </header>
 
@@ -284,7 +304,12 @@ export function GatewaysScreen({
                   const state = statusOf(profile.id);
                   return (
                     <tr key={profile.id}>
-                      <th scope="row">{profile.name}</th>
+                      <th scope="row">
+                        {profile.name}
+                        {profile.loginRequired && (
+                          <span className="badge badge--warning">Требуется вход</span>
+                        )}
+                      </th>
                       <td className="gateways__url">{profile.url}</td>
                       <td>{AUTH_METHOD_LABELS[profile.authMethod]}</td>
                       <td>
@@ -337,6 +362,8 @@ export function GatewaysScreen({
           )}
         </>
       )}
+
+      {importing && <ImportDialog onImported={imported} onCancel={() => setImporting(false)} />}
 
       {deleting && (
         <ConfirmDialog

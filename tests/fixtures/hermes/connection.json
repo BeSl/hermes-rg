@@ -1,0 +1,5 @@
+{
+  "mode": "remote",
+  "remote": { "url": "https://10.0.0.5:9443", "authMode": "oauth" },
+  "profiles": {}
+}

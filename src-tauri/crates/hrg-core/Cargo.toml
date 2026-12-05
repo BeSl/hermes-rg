@@ -9,11 +9,9 @@ publish.workspace = true
 
 [dependencies]
 serde.workspace = true
+serde_json.workspace = true
 specta.workspace = true
 url = "2.5.9"
-
-[dev-dependencies]
-serde_json.workspace = true
 
 [lints]
 workspace = true

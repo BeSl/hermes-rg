@@ -9,6 +9,7 @@ use specta::Type;
 
 pub mod audit;
 pub mod error;
+pub mod hermes;
 pub mod profile;
 
 pub use error::ErrorCode;
