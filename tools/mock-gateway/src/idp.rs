@@ -4,11 +4,14 @@
 //! с кодом — как при активной SSO-сессии в браузере) и `/token` с проверкой
 //! PKCE S256, `client_id` и `redirect_uri`; код одноразовый. Сбои
 //! ([`IdpFaults`]) подменяют issuer, audience, nonce, подпись и `at_hash`
-//! ID-токена или отклоняют вход.
+//! ID-токена или отклоняют вход. `grant_type=refresh_token` выдаёт новый
+//! access-токен `<access_token>-<n>` и новый refresh-токен (ротация: старый
+//! больше не принимается); ID-токен при обновлении не выдаётся.
 
 use std::collections::HashMap;
 use std::io;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -87,6 +90,10 @@ pub struct IdpFaults {
     pub foreign_key: bool,
     /// `at_hash`, не соответствующий выданному access-токену.
     pub wrong_at_hash: bool,
+    /// Отказ в обновлении токена: `invalid_grant`.
+    pub deny_refresh: bool,
+    /// Задержка ответа на обновление токена, мс.
+    pub refresh_delay_ms: u64,
 }
 
 #[derive(Debug)]
@@ -105,6 +112,10 @@ struct Inner {
     foreign: Ed25519KeyPair,
     faults: Mutex<IdpFaults>,
     grants: Mutex<HashMap<String, Grant>>,
+    /// Действующие refresh-токены и их client ID.
+    refreshes: Mutex<HashMap<String, String>>,
+    /// Сколько раз токен успешно обновлён.
+    refreshed: AtomicU64,
 }
 
 /// Состояние mock-IdP (дешёвое клонирование).
@@ -145,6 +156,19 @@ impl Idp {
     /// Устанавливает сбои.
     pub fn set_faults(&self, faults: IdpFaults) {
         *lock(&self.inner.faults) = faults;
+    }
+
+    /// Сколько раз токен успешно обновлён (`grant_type=refresh_token`).
+    #[must_use]
+    pub fn refresh_count(&self) -> u64 {
+        self.inner.refreshed.load(Ordering::SeqCst)
+    }
+
+    /// Новый refresh-токен для клиента.
+    fn issue_refresh(&self, client_id: &str) -> String {
+        let token = format!("mock-refresh-{}", uuid::Uuid::new_v4());
+        lock(&self.inner.refreshes).insert(token.clone(), client_id.to_owned());
+        token
     }
 
     /// ID-токен (JWS, EdDSA) для выданного кода.
@@ -231,6 +255,8 @@ pub async fn spawn_idp(addr: SocketAddr, config: IdpConfig) -> io::Result<Runnin
             foreign: generate(&rng)?,
             faults: Mutex::new(IdpFaults::default()),
             grants: Mutex::new(HashMap::new()),
+            refreshes: Mutex::new(HashMap::new()),
+            refreshed: AtomicU64::new(0),
         }),
     };
     let app = idp_router(idp.clone());
@@ -364,6 +390,7 @@ struct TokenRequest {
     redirect_uri: String,
     client_id: Option<String>,
     code_verifier: Option<String>,
+    refresh_token: Option<String>,
 }
 
 fn oauth_error(code: &str, description: &str) -> Response {
@@ -381,11 +408,20 @@ fn s256(verifier: &str) -> String {
     URL_SAFE_NO_PAD.encode(digest::digest(&digest::SHA256, verifier.as_bytes()))
 }
 
-/// `POST /token`: обмен кода (одноразового) на токены.
+/// `POST /token`: обмен кода (одноразового) на токены или обновление токена.
 async fn token(State(idp): State<Idp>, Form(request): Form<TokenRequest>) -> Response {
-    if request.grant_type != "authorization_code" {
-        return oauth_error("unsupported_grant_type", "нужен authorization_code");
+    match request.grant_type.as_str() {
+        "authorization_code" => exchange_code(&idp, &request),
+        "refresh_token" => refresh(&idp, &request).await,
+        _ => oauth_error(
+            "unsupported_grant_type",
+            "нужен authorization_code или refresh_token",
+        ),
     }
+}
+
+/// `grant_type=authorization_code`.
+fn exchange_code(idp: &Idp, request: &TokenRequest) -> Response {
     let Some(grant) = lock(&idp.inner.grants).remove(&request.code) else {
         return oauth_error("invalid_grant", "код неизвестен или уже использован");
     };
@@ -410,8 +446,40 @@ async fn token(State(idp): State<Idp>, Form(request): Form<TokenRequest>) -> Res
         "access_token": config.access_token,
         "token_type": "Bearer",
         "expires_in": config.expires_in,
-        "refresh_token": format!("mock-refresh-{}", uuid::Uuid::new_v4()),
+        "refresh_token": idp.issue_refresh(&grant.client_id),
         "id_token": id_token,
+    });
+    ([(header::CACHE_CONTROL, "no-store")], Json(body)).into_response()
+}
+
+/// `grant_type=refresh_token`: ротация refresh-токена, новый access-токен.
+async fn refresh(idp: &Idp, request: &TokenRequest) -> Response {
+    let faults = idp.faults();
+    if faults.refresh_delay_ms > 0 {
+        tokio::time::sleep(std::time::Duration::from_millis(faults.refresh_delay_ms)).await;
+    }
+    let Some(presented) = request.refresh_token.as_deref() else {
+        return oauth_error("invalid_request", "нет refresh_token");
+    };
+    if faults.deny_refresh {
+        return oauth_error("invalid_grant", "сессия IdP завершена");
+    }
+    let Some(client_id) = lock(&idp.inner.refreshes).remove(presented) else {
+        return oauth_error(
+            "invalid_grant",
+            "refresh-токен неизвестен или уже использован",
+        );
+    };
+    if request.client_id.as_deref() != Some(client_id.as_str()) {
+        return oauth_error("invalid_client", "client_id не совпадает");
+    }
+    let n = idp.inner.refreshed.fetch_add(1, Ordering::SeqCst) + 1;
+    let config = &idp.inner.config;
+    let body = json!({
+        "access_token": format!("{}-{n}", config.access_token),
+        "token_type": "Bearer",
+        "expires_in": config.expires_in,
+        "refresh_token": idp.issue_refresh(&client_id),
     });
     ([(header::CACHE_CONTROL, "no-store")], Json(body)).into_response()
 }

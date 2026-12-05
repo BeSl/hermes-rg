@@ -8,6 +8,10 @@
 //! [`Credentials::Oidc`](crate::Credentials::Oidc). Браузер открывает
 //! приложение: крейт не зависит от Tauri.
 //!
+//! Обновление access-токена по refresh-токену — [`OidcRefresher`] (реализация
+//! [`TokenRefresher`](crate::TokenRefresher)); когда обновлять и как делить
+//! одно обновление между параллельными запросами, решает сессия.
+//!
 //! Запросы к IdP идут через тот же прокси, что и к шлюзу (маршрут выбирается
 //! для адреса IdP), с доверенными корнями профиля; пины шлюза к IdP не
 //! применяются. Редиректы не выполняются: discovery и token endpoint обязаны
@@ -20,18 +24,18 @@ use std::time::{Duration, SystemTime};
 use hrg_core::ErrorCode;
 use openidconnect::core::{
     CoreAuthDisplay, CoreAuthenticationFlow, CoreClaimName, CoreClaimType, CoreClient,
-    CoreClientAuthMethod, CoreErrorResponseType, CoreGrantType, CoreJsonWebKey,
+    CoreClientAuthMethod, CoreErrorResponseType, CoreGrantType, CoreIdToken, CoreJsonWebKey,
     CoreJweContentEncryptionAlgorithm, CoreJweKeyManagementAlgorithm, CoreJwsSigningAlgorithm,
     CoreResponseMode, CoreResponseType, CoreSubjectIdentifierType, CoreTokenResponse,
 };
 use openidconnect::{
     AccessTokenHash, AdditionalProviderMetadata, AuthorizationCode, ClaimsVerificationError,
     ClientId, CsrfToken, DiscoveryError, EndpointMaybeSet, EndpointNotSet, EndpointSet,
-    HttpRequest, HttpResponse, IssuerUrl, Nonce, OAuth2TokenResponse, PkceCodeChallenge,
-    PkceCodeVerifier, ProviderMetadata, RedirectUrl, RequestTokenError, Scope,
-    StandardErrorResponse, TokenResponse,
+    HttpRequest, HttpResponse, IssuerUrl, Nonce, NonceVerifier, OAuth2TokenResponse,
+    PkceCodeChallenge, PkceCodeVerifier, ProviderMetadata, RedirectUrl, RefreshToken,
+    RequestTokenError, Scope, StandardErrorResponse, TokenResponse,
 };
-use secrecy::SecretString;
+use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -191,19 +195,11 @@ impl OidcLogin {
     /// S256; сетевые и TLS-коды — IdP недоступен; `AUTH_FAILED` — ответ IdP
     /// неверен.
     pub async fn start(config: &GatewayConfig, params: &OidcParameters) -> Result<Self> {
-        let issuer = validate(params)?;
-        let route = proxy::resolve_for(config, issuer.url()).await?;
-        let via_proxy = matches!(route, Route::Proxy(_));
-        let tls = tls::client_config(&config.extra_roots, &[], None)?;
-        let http = client_builder(config, &tls, &route)?
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|e| GatewayError::new(ErrorCode::Internal, describe(&e)))?;
-
-        let client = |request: HttpRequest| execute(http.clone(), request);
-        let metadata = Metadata::discover_async(issuer, &client)
-            .await
-            .map_err(|e| discovery_error(e, via_proxy))?;
+        let Idp {
+            metadata,
+            http,
+            via_proxy,
+        } = Idp::discover(config, params).await?;
         if let Some(methods) = &metadata
             .additional_metadata()
             .code_challenge_methods_supported
@@ -213,9 +209,6 @@ impl OidcLogin {
                 ErrorCode::AuthMethodUnsupported,
                 "IdP не поддерживает PKCE S256",
             ));
-        }
-        if metadata.token_endpoint().is_none() {
-            return Err(failed("IdP не сообщил token endpoint"));
         }
 
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
@@ -379,25 +372,8 @@ impl OidcLogin {
         let id_token = token
             .id_token()
             .ok_or_else(|| failed("IdP не вернул ID-токен"))?;
-        let audience = self.params.audience.clone();
-        let verifier = client
-            .id_token_verifier()
-            .set_allowed_algs(ALLOWED_ALGS)
-            .set_other_audience_verifier_fn(move |aud| audience.as_deref() == Some(aud.as_str()));
-        let claims = id_token
-            .claims(&verifier, &self.nonce)
-            .map_err(claims_error)?;
-        if let Some(expected) = claims.access_token_hash() {
-            let alg = id_token.signing_alg().map_err(|e| failed(describe(&e)))?;
-            let key = id_token
-                .signing_key(&verifier)
-                .map_err(|e| failed(describe(&e)))?;
-            let actual = AccessTokenHash::from_token(token.access_token(), alg, key)
-                .map_err(|e| failed(describe(&e)))?;
-            if actual != *expected {
-                return Err(failed("at_hash ID-токена не совпадает с access-токеном"));
-            }
-        }
+        let (subject, issuer) =
+            verify_id_token(&client, &self.params, &token, id_token, &self.nonce)?;
 
         Ok(OidcTokens {
             access_token: SecretString::from(token.access_token().secret().clone()),
@@ -406,10 +382,165 @@ impl OidcLogin {
                 .map(|t| SecretString::from(t.secret().clone())),
             id_token: SecretString::from(id_token.to_string()),
             expires_at: token.expires_in().map(|d| SystemTime::now() + d),
-            subject: claims.subject().as_str().to_owned(),
-            issuer: claims.issuer().as_str().to_owned(),
+            subject,
+            issuer,
         })
     }
+}
+
+/// Связь с IdP: метаданные discovery (с JWKS) и HTTP-клиент.
+#[derive(Debug)]
+struct Idp {
+    metadata: Metadata,
+    http: reqwest::Client,
+    via_proxy: bool,
+}
+
+impl Idp {
+    /// Discovery и JWKS через маршрут (прокси) для адреса IdP.
+    async fn discover(config: &GatewayConfig, params: &OidcParameters) -> Result<Self> {
+        let issuer = validate(params)?;
+        let route = proxy::resolve_for(config, issuer.url()).await?;
+        let via_proxy = matches!(route, Route::Proxy(_));
+        let tls = tls::client_config(&config.extra_roots, &[], None)?;
+        let http = client_builder(config, &tls, &route)?
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|e| GatewayError::new(ErrorCode::Internal, describe(&e)))?;
+
+        let client = |request: HttpRequest| execute(http.clone(), request);
+        let metadata = Metadata::discover_async(issuer, &client)
+            .await
+            .map_err(|e| discovery_error(e, via_proxy))?;
+        if metadata.token_endpoint().is_none() {
+            return Err(failed("IdP не сообщил token endpoint"));
+        }
+        Ok(Self {
+            metadata,
+            http,
+            via_proxy,
+        })
+    }
+}
+
+/// Обновление access-токена по refresh-токену (`grant_type=refresh_token`).
+///
+/// Discovery и JWKS выполняются один раз при создании. Если IdP вместе с
+/// новым access-токеном выдаёт ID-токен, он проверяется так же, как при
+/// входе (кроме `nonce`), и `sub` должен совпасть с прежним.
+#[derive(Debug)]
+pub struct OidcRefresher {
+    params: OidcParameters,
+    idp: Idp,
+}
+
+impl OidcRefresher {
+    /// Discovery IdP и загрузка JWKS.
+    ///
+    /// # Errors
+    /// Те же, что у [`OidcLogin::start`], кроме проверки PKCE.
+    pub async fn start(config: &GatewayConfig, params: &OidcParameters) -> Result<Self> {
+        Ok(Self {
+            params: params.clone(),
+            idp: Idp::discover(config, params).await?,
+        })
+    }
+
+    /// Новые токены по refresh-токену из `tokens`. Если IdP не выдал новый
+    /// refresh-токен или ID-токен, остаются прежние.
+    ///
+    /// # Errors
+    /// `AUTH_TOKEN_EXPIRED` — refresh-токена нет; `AUTH_FAILED` — IdP отклонил
+    /// обновление (refresh-токен отозван или истёк) или ответ IdP неверен;
+    /// `AUTH_ISSUER_MISMATCH` — ID-токен от другого issuer; сетевые и
+    /// TLS-коды — IdP недоступен (повторяемые).
+    pub async fn refresh(&self, tokens: &OidcTokens) -> Result<OidcTokens> {
+        let presented = tokens.refresh_token.as_ref().ok_or_else(|| {
+            GatewayError::new(
+                ErrorCode::AuthTokenExpired,
+                "срок действия токена истёк, а refresh-токена нет — нужен вход",
+            )
+        })?;
+        let client = base_client(&self.idp.metadata, &self.params);
+        let http = |request: HttpRequest| execute(self.idp.http.clone(), request);
+        let presented = RefreshToken::new(presented.expose_secret().to_owned());
+        let token: CoreTokenResponse = client
+            .exchange_refresh_token(&presented)
+            .map_err(|e| failed(describe(&e)))?
+            .request_async(&http)
+            .await
+            .map_err(|e| refresh_error(e, self.idp.via_proxy))?;
+
+        let (id_token, subject, issuer) = match token.id_token() {
+            Some(id_token) => {
+                // При обновлении `nonce` не передаётся (OIDC Core 12.2).
+                let any_nonce = |_: Option<&Nonce>| Ok::<(), String>(());
+                let (subject, issuer) =
+                    verify_id_token(&client, &self.params, &token, id_token, any_nonce)?;
+                if subject != tokens.subject {
+                    return Err(failed(
+                        "обновление токена: ID-токен выдан другому пользователю",
+                    ));
+                }
+                (SecretString::from(id_token.to_string()), subject, issuer)
+            }
+            None => (
+                tokens.id_token.clone(),
+                tokens.subject.clone(),
+                tokens.issuer.clone(),
+            ),
+        };
+        Ok(OidcTokens {
+            access_token: SecretString::from(token.access_token().secret().clone()),
+            refresh_token: token
+                .refresh_token()
+                .map(|t| SecretString::from(t.secret().clone()))
+                .or_else(|| tokens.refresh_token.clone()),
+            id_token,
+            expires_at: token.expires_in().map(|d| SystemTime::now() + d),
+            subject,
+            issuer,
+        })
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::TokenRefresher for OidcRefresher {
+    async fn refresh(&self, tokens: &OidcTokens) -> Result<OidcTokens> {
+        Self::refresh(self, tokens).await
+    }
+}
+
+/// Проверка ID-токена: подпись по JWKS, `iss`, `aud`, срок, `nonce` и
+/// `at_hash`. Возвращает `sub` и `iss`.
+fn verify_id_token<N: NonceVerifier>(
+    client: &Client,
+    params: &OidcParameters,
+    token: &CoreTokenResponse,
+    id_token: &CoreIdToken,
+    nonce: N,
+) -> Result<(String, String)> {
+    let audience = params.audience.clone();
+    let verifier = client
+        .id_token_verifier()
+        .set_allowed_algs(ALLOWED_ALGS)
+        .set_other_audience_verifier_fn(move |aud| audience.as_deref() == Some(aud.as_str()));
+    let claims = id_token.claims(&verifier, nonce).map_err(claims_error)?;
+    if let Some(expected) = claims.access_token_hash() {
+        let alg = id_token.signing_alg().map_err(|e| failed(describe(&e)))?;
+        let key = id_token
+            .signing_key(&verifier)
+            .map_err(|e| failed(describe(&e)))?;
+        let actual = AccessTokenHash::from_token(token.access_token(), alg, key)
+            .map_err(|e| failed(describe(&e)))?;
+        if actual != *expected {
+            return Err(failed("at_hash ID-токена не совпадает с access-токеном"));
+        }
+    }
+    Ok((
+        claims.subject().as_str().to_owned(),
+        claims.issuer().as_str().to_owned(),
+    ))
 }
 
 /// Итог разбора запроса к loopback-redirect.
@@ -443,13 +574,16 @@ fn validate(params: &OidcParameters) -> Result<IssuerUrl> {
     Ok(issuer)
 }
 
-fn oidc_client(metadata: &Metadata, params: &OidcParameters, redirect: &RedirectUrl) -> Client {
+fn base_client(metadata: &Metadata, params: &OidcParameters) -> Client {
     CoreClient::from_provider_metadata(
         metadata.clone(),
         ClientId::new(params.client_id.clone()),
         None,
     )
-    .set_redirect_uri(redirect.clone())
+}
+
+fn oidc_client(metadata: &Metadata, params: &OidcParameters, redirect: &RedirectUrl) -> Client {
+    base_client(metadata, params).set_redirect_uri(redirect.clone())
 }
 
 /// HTTP-клиент для `openidconnect` поверх общего `reqwest` (у `oauth2` 5
@@ -532,6 +666,26 @@ fn token_error(
     match error {
         RequestTokenError::Request(e) => idp_transport(&e, via_proxy),
         other => failed(format!("обмен кода на токены: {}", describe(&other))),
+    }
+}
+
+fn refresh_error(
+    error: RequestTokenError<reqwest::Error, StandardErrorResponse<CoreErrorResponseType>>,
+    via_proxy: bool,
+) -> GatewayError {
+    match error {
+        RequestTokenError::Request(e) => idp_transport(&e, via_proxy),
+        RequestTokenError::ServerResponse(response) => {
+            let description = response
+                .error_description()
+                .map(|d| format!(" ({d})"))
+                .unwrap_or_default();
+            failed(format!(
+                "IdP отклонил обновление токена: {}{description} — нужен вход",
+                response.error().as_ref()
+            ))
+        }
+        other => failed(format!("обновление токена: {}", describe(&other))),
     }
 }
 

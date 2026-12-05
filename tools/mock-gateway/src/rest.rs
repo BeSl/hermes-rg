@@ -75,17 +75,28 @@ pub(crate) async fn guard(
                 &request_id,
             ));
         }
-        let expected = format!("Bearer {}", gw.config().token);
         let actual = headers
             .get(header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok());
-        if actual != Some(expected.as_str()) {
-            return Err(Problem::new(
-                StatusCode::UNAUTHORIZED,
-                ErrorCode::AuthRequired,
-                "нужен вход",
-                &request_id,
-            ));
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer "));
+        match actual {
+            Some(token) if gw.is_expired(token) => {
+                return Err(Problem::new(
+                    StatusCode::UNAUTHORIZED,
+                    ErrorCode::AuthTokenExpired,
+                    "срок действия токена истёк",
+                    &request_id,
+                ));
+            }
+            Some(token) if gw.accepts(token) => {}
+            _ => {
+                return Err(Problem::new(
+                    StatusCode::UNAUTHORIZED,
+                    ErrorCode::AuthRequired,
+                    "нужен вход",
+                    &request_id,
+                ));
+            }
         }
     }
     if need.version {
@@ -229,12 +240,14 @@ pub(crate) async fn me(State(gw): State<Gateway>, headers: HeaderMap) -> Result<
     Ok(json_response(StatusCode::OK, &request_id, &body))
 }
 
-/// `POST /v1/auth/logout`. Токен mock-шлюза не отзывается.
+/// `POST /v1/auth/logout`. Вызов учитывается ([`Gateway::logouts`]), но токен
+/// не отзывается: mock-шлюз остаётся доступным с тем же токеном.
 pub(crate) async fn logout(
     State(gw): State<Gateway>,
     headers: HeaderMap,
 ) -> Result<Response, Problem> {
     let request_id = guard(&gw, &headers, Need::FULL).await?;
+    gw.record_logout();
     let mut response = StatusCode::NO_CONTENT.into_response();
     set_request_id(response.headers_mut(), &request_id);
     Ok(response)

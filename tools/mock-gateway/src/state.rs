@@ -1,6 +1,7 @@
 //! Общее состояние mock-шлюза: сбои, темы событий, выполнения команд.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -20,7 +21,8 @@ const LIVE_CAPACITY: usize = 4096;
 /// Настройки mock-шлюза.
 #[derive(Debug, Clone)]
 pub struct Config {
-    /// Единственный действующий bearer-токен.
+    /// Действующий bearer-токен. Принимаются также токены вида
+    /// `<token>-<суффикс>` — их выдаёт mock-IdP при обновлении.
     pub token: String,
     /// Длительность асинхронной команды (`node.restart`).
     pub async_command_duration: Duration,
@@ -185,6 +187,10 @@ struct Inner {
     topics: Mutex<BTreeMap<String, TopicLog>>,
     executions: Mutex<Executions>,
     live: broadcast::Sender<StreamEvent>,
+    /// Токены, срок которых истёк: `401 AUTH_TOKEN_EXPIRED`.
+    expired: Mutex<HashSet<String>>,
+    /// Сколько раз вызван `POST /v1/auth/logout`.
+    logouts: AtomicU64,
 }
 
 /// Общее состояние mock-шлюза (дешёвое клонирование).
@@ -214,6 +220,8 @@ impl Gateway {
                 topics: Mutex::new(topics),
                 executions: Mutex::new(Executions::default()),
                 live,
+                expired: Mutex::new(HashSet::new()),
+                logouts: AtomicU64::new(0),
             }),
         }
     }
@@ -239,6 +247,38 @@ impl Gateway {
     /// Устанавливает режимы сбоев.
     pub fn set_faults(&self, faults: Faults) {
         *lock(&self.inner.faults) = faults;
+    }
+
+    /// Считает токен истёкшим: запросы с ним получают `401 AUTH_TOKEN_EXPIRED`.
+    pub fn expire_token(&self, token: &str) {
+        lock(&self.inner.expired).insert(token.to_owned());
+    }
+
+    /// Истёк ли срок токена ([`Gateway::expire_token`]).
+    #[must_use]
+    pub fn is_expired(&self, token: &str) -> bool {
+        lock(&self.inner.expired).contains(token)
+    }
+
+    /// Принимает ли шлюз токен: [`Config::token`] или `<token>-<суффикс>`.
+    #[must_use]
+    pub fn accepts(&self, token: &str) -> bool {
+        let base = &self.inner.config.token;
+        token == base
+            || token
+                .strip_prefix(base.as_str())
+                .and_then(|rest| rest.strip_prefix('-'))
+                .is_some_and(|suffix| !suffix.is_empty())
+    }
+
+    /// Сколько раз вызван выход (`POST /v1/auth/logout`).
+    #[must_use]
+    pub fn logouts(&self) -> u64 {
+        self.inner.logouts.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn record_logout(&self) {
+        self.inner.logouts.fetch_add(1, Ordering::SeqCst);
     }
 
     /// Публикует событие в тему. `None`, если темы нет.

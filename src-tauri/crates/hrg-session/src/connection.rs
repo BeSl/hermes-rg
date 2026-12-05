@@ -3,6 +3,12 @@
 //! Задача сообщает actor'у шаги через канал с номером попытки; actor
 //! отбрасывает шаги прерванных попыток. Остановка — сигналом `stop`:
 //! задача прекращает подключение или штатно закрывает поток.
+//!
+//! С токенами SSO ([`Auth::Sso`]) задача обновляет access-токен: перед входом,
+//! если до истечения меньше [`REFRESH_MARGIN`](crate::REFRESH_MARGIN); в
+//! установленной сессии — по таймеру, не прерывая соединение; после ответа
+//! `AUTH_TOKEN_EXPIRED`. Отказ IdP — потеря соединения с кодом отказа
+//! (`AUTH_FAILED` → `auth_required`, без повторов).
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -14,6 +20,18 @@ use hrg_gateway::{
 };
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Instant, MissedTickBehavior};
+
+use crate::tokens::{Deadlines, REFRESH_RETRY, TokenManager};
+use crate::wait_until;
+
+/// Учётные данные сессии.
+#[derive(Debug, Clone)]
+pub(crate) enum Auth {
+    /// Постоянные (токен доступа) или никаких (mTLS).
+    Static(Option<Credentials>),
+    /// Токены SSO с обновлением.
+    Sso(Arc<TokenManager>),
+}
 
 /// Интервал heartbeat, если шлюз его не задал (spec `gateway-session`).
 pub const DEFAULT_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(15);
@@ -44,7 +62,7 @@ pub(crate) struct Progress {
 pub(crate) struct Attempt {
     pub attempt: u64,
     pub adapter: Arc<dyn GatewayAdapter>,
-    pub credentials: Option<Credentials>,
+    pub auth: Auth,
     pub progress: mpsc::Sender<Progress>,
     pub stop: oneshot::Receiver<()>,
 }
@@ -72,7 +90,7 @@ pub(crate) async fn run(attempt: Attempt) {
     let Attempt {
         attempt,
         adapter,
-        credentials,
+        auth,
         progress,
         mut stop,
     } = attempt;
@@ -83,14 +101,31 @@ pub(crate) async fn run(attempt: Attempt) {
     let establish = async {
         let capabilities = adapter.capabilities().await?;
         reporter.send(Step::TransportReady).await;
-        if let Some(credentials) = credentials {
-            adapter.authenticate(credentials).await?;
-        }
-        let handshake = adapter.connect().await?;
+        let mut sso = match auth {
+            Auth::Static(Some(credentials)) => {
+                adapter.authenticate(credentials).await?;
+                None
+            }
+            Auth::Static(None) => None,
+            Auth::Sso(manager) => Some(Sso::start(manager, adapter.as_ref()).await?),
+        };
+        let handshake = match (adapter.connect().await, sso.as_mut()) {
+            // Токен истёк раньше срока по часам клиента: одно обновление.
+            (Err(error), Some(sso)) if error.code == ErrorCode::AuthTokenExpired => {
+                sso.renew(adapter.as_ref()).await?;
+                adapter.connect().await?
+            }
+            (result, _) => result?,
+        };
         let stream = adapter.open_stream().await?;
-        Ok::<_, GatewayError>((capabilities.heartbeat, handshake.gateway_version, stream))
+        Ok::<_, GatewayError>((
+            capabilities.heartbeat,
+            handshake.gateway_version,
+            stream,
+            sso,
+        ))
     };
-    let (heartbeat, gateway_version, mut stream) = tokio::select! {
+    let (heartbeat, gateway_version, mut stream, mut sso) = tokio::select! {
         // Сигнал или завершённый actor: подключение больше не нужно.
         _ = &mut stop => return,
         result = establish => match result {
@@ -102,7 +137,12 @@ pub(crate) async fn run(attempt: Attempt) {
         },
     };
     reporter.send(Step::Authenticated { gateway_version }).await;
-    match watch(stream.as_mut(), heartbeat, &reporter, &mut stop).await {
+    let link = Link {
+        adapter: adapter.as_ref(),
+        reporter: &reporter,
+        sso: sso.as_mut(),
+    };
+    match watch(stream.as_mut(), heartbeat, link, &mut stop).await {
         Exit::Stopped => {
             // Обрыв при закрытии не важен: сессия уже `disconnected`.
             let _ = tokio::time::timeout(CLOSE_TIMEOUT, stream.close()).await;
@@ -116,14 +156,83 @@ enum Exit {
     Lost(GatewayError),
 }
 
+/// Токены SSO попытки: поколение и сроки текущего access-токена.
+struct Sso {
+    manager: Arc<TokenManager>,
+    generation: u64,
+    deadlines: Option<Deadlines>,
+}
+
+impl Sso {
+    /// Текущие токены; если пора обновлять — сначала обновление. Если IdP
+    /// временно недоступен, а токен ещё действует, вход с прежним токеном.
+    async fn start(
+        manager: Arc<TokenManager>,
+        adapter: &dyn GatewayAdapter,
+    ) -> Result<Self, GatewayError> {
+        let (tokens, generation) = manager.tokens().await;
+        let mut sso = Self {
+            manager,
+            generation,
+            deadlines: Deadlines::of(&tokens),
+        };
+        let now = Instant::now();
+        match sso.deadlines {
+            Some(d) if d.refresh_at <= now => match sso.renew(adapter).await {
+                Err(error) if error.code.retryable() && d.expires_at > now => {
+                    adapter.authenticate(Credentials::Oidc(tokens)).await?;
+                }
+                result => result?,
+            },
+            _ => adapter.authenticate(Credentials::Oidc(tokens)).await?,
+        }
+        Ok(sso)
+    }
+
+    /// Обновляет токены (одно обновление на все параллельные вызовы) и
+    /// передаёт новый access-токен адаптеру.
+    async fn renew(&mut self, adapter: &dyn GatewayAdapter) -> Result<(), GatewayError> {
+        let (tokens, generation) = self.manager.refresh(self.generation).await?;
+        self.generation = generation;
+        self.deadlines = Deadlines::of(&tokens);
+        adapter.authenticate(Credentials::Oidc(tokens)).await
+    }
+}
+
+/// Что нужно контролю соединения помимо потока.
+struct Link<'a> {
+    adapter: &'a dyn GatewayAdapter,
+    reporter: &'a Reporter,
+    sso: Option<&'a mut Sso>,
+}
+
+/// Обновление токена под сигналом остановки: `None` — сессию остановили.
+async fn renew_or_stop(
+    sso: &mut Sso,
+    adapter: &dyn GatewayAdapter,
+    stop: &mut oneshot::Receiver<()>,
+) -> Option<Result<(), GatewayError>> {
+    tokio::select! {
+        _ = &mut *stop => None,
+        result = sso.renew(adapter) => Some(result),
+    }
+}
+
 /// Heartbeat и чтение потока: задержка ответа выше порога шлюза — `degraded`,
 /// [`MISSED_HEARTBEATS_LIMIT`] ping подряд без ответа — `HEARTBEAT_TIMEOUT`.
+/// С токенами SSO — плановое обновление access-токена.
 async fn watch(
     stream: &mut dyn EventStream,
     params: Heartbeat,
-    reporter: &Reporter,
+    link: Link<'_>,
     stop: &mut oneshot::Receiver<()>,
 ) -> Exit {
+    let Link {
+        adapter,
+        reporter,
+        mut sso,
+    } = link;
+    let mut refresh_at = sso.as_ref().and_then(|s| s.deadlines).map(|d| d.refresh_at);
     let interval = match params.interval_seconds {
         0 => DEFAULT_HEARTBEAT_INTERVAL,
         seconds => Duration::from_secs(u64::from(seconds)),
@@ -140,6 +249,32 @@ async fn watch(
     loop {
         tokio::select! {
             _ = &mut *stop => return Exit::Stopped,
+            () = wait_until(refresh_at) => {
+                let Some(sso) = sso.as_deref_mut() else {
+                    refresh_at = None;
+                    continue;
+                };
+                let expires_at = sso.deadlines.map(|d| d.expires_at);
+                match renew_or_stop(sso, adapter, stop).await {
+                    None => return Exit::Stopped,
+                    Some(Ok(())) => refresh_at = sso.deadlines.map(|d| d.refresh_at),
+                    Some(Err(error)) if error.code.retryable() => {
+                        let retry = Instant::now() + REFRESH_RETRY;
+                        if expires_at.is_some_and(|at| retry < at) {
+                            refresh_at = Some(retry);
+                        } else {
+                            return Exit::Lost(GatewayError::new(
+                                ErrorCode::AuthTokenExpired,
+                                format!(
+                                    "срок действия токена истёк: обновить не удалось ({})",
+                                    error.message
+                                ),
+                            ));
+                        }
+                    }
+                    Some(Err(error)) => return Exit::Lost(error),
+                }
+            }
             _ = ticker.tick() => {
                 missed = if pending.is_empty() { 0 } else { missed + 1 };
                 if missed >= MISSED_HEARTBEATS_LIMIT {
@@ -163,6 +298,21 @@ async fn watch(
                         ErrorCode::ConnectionLost,
                         "шлюз закрыл поток событий",
                     ));
+                }
+                Some(Err(error)) if error.code == ErrorCode::AuthTokenExpired => {
+                    // Шлюз закрыл поток из-за истёкшего токена: обновить и
+                    // переоткрыть поток повторным подключением.
+                    let Some(sso) = sso.as_deref_mut() else {
+                        return Exit::Lost(error);
+                    };
+                    return match renew_or_stop(sso, adapter, stop).await {
+                        None => Exit::Stopped,
+                        Some(Ok(())) => Exit::Lost(GatewayError::new(
+                            ErrorCode::ConnectionLost,
+                            "токен обновлён после ответа AUTH_TOKEN_EXPIRED, поток переоткрывается",
+                        )),
+                        Some(Err(refresh)) => Exit::Lost(refresh),
+                    };
                 }
                 Some(Err(error)) => return Exit::Lost(error),
                 Some(Ok(StreamMessage::Pong { reply_to })) => {

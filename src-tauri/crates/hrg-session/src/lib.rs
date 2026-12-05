@@ -16,11 +16,20 @@
 //! ([`SessionHandle::retry_now`]) или отменить переподключение
 //! ([`SessionHandle::disconnect`]).
 //!
-//! Вне этого крейта пока (задачи 5.7–5.9): обновление токена, подписки на
-//! темы, дедупликация событий и буфер.
+//! Токены корпоративного SSO ([`SessionHandle::spawn_sso`]) обновляются по
+//! refresh-токену за [`REFRESH_MARGIN`] до истечения и после ответа
+//! `AUTH_TOKEN_EXPIRED`; параллельные запросы делят одно обновление
+//! ([`TokenManager`]). Отказ IdP переводит сессию в `auth_required` без
+//! повторов. «Выйти» ([`SessionHandle::logout`]) отключает сессию, забывает
+//! учётные данные и отзывает токен на шлюзе; ошибка отзыва возвращается
+//! как предупреждение и не мешает локальной очистке.
+//!
+//! Вне этого крейта пока (задачи 5.8–5.9): подписки на темы, дедупликация
+//! событий и буфер.
 
 mod backoff;
 mod connection;
+mod tokens;
 
 use std::fmt;
 use std::sync::Arc;
@@ -35,8 +44,23 @@ use tokio::time::Instant;
 
 pub use backoff::{Backoff, random_unit};
 pub use connection::{DEFAULT_HEARTBEAT_INTERVAL, MISSED_HEARTBEATS_LIMIT};
+pub use tokens::{REFRESH_MARGIN, REFRESH_RETRY, TokenManager};
 
-use connection::{Attempt, Progress, Step};
+use connection::{Attempt, Auth, Progress, Step};
+use hrg_gateway::GatewayError;
+
+/// Сколько ждать отзыва токена при выходе.
+pub const LOGOUT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Итог отзыва токена на шлюзе при выходе.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Revocation {
+    /// Шлюз отозвал токен.
+    Revoked,
+    /// Отзыв не выполнен (шлюз недоступен, отказал или не поддерживает
+    /// выход); локальная очистка всё равно выполняется.
+    NotRevoked(GatewayError),
+}
 
 /// Сколько дельт хранится для отстающего подписчика.
 pub const DELTA_BUFFER: usize = 256;
@@ -95,6 +119,8 @@ enum Command {
     Snapshot(oneshot::Sender<SessionSnapshot>),
     Subscribe(oneshot::Sender<StateSubscription>),
     SetCredentials(Option<Credentials>),
+    SetSso(Arc<TokenManager>),
+    Logout(oneshot::Sender<Revocation>),
 }
 
 /// Ручка сессии; клонируется, actor живёт, пока жива хотя бы одна ручка.
@@ -127,6 +153,26 @@ impl SessionHandle {
         credentials: Option<Credentials>,
         options: SessionOptions,
     ) -> Self {
+        Self::spawn_auth(profile_id, adapter, Auth::Static(credentials), options)
+    }
+
+    /// Запускает actor сессии с токенами SSO, которые обновляет `tokens`.
+    #[must_use]
+    pub fn spawn_sso(
+        profile_id: impl Into<String>,
+        adapter: Arc<dyn GatewayAdapter>,
+        tokens: Arc<TokenManager>,
+        options: SessionOptions,
+    ) -> Self {
+        Self::spawn_auth(profile_id, adapter, Auth::Sso(tokens), options)
+    }
+
+    fn spawn_auth(
+        profile_id: impl Into<String>,
+        adapter: Arc<dyn GatewayAdapter>,
+        auth: Auth,
+        options: SessionOptions,
+    ) -> Self {
         let profile_id: String = profile_id.into();
         let (commands, inbox) = mpsc::channel(32);
         let (progress_tx, progress) = mpsc::channel(8);
@@ -134,7 +180,7 @@ impl SessionHandle {
         let actor = Actor {
             machine: SessionMachine::new(profile_id.clone(), now_ms()),
             adapter,
-            credentials,
+            auth,
             options,
             deltas,
             progress_tx,
@@ -227,12 +273,33 @@ impl SessionHandle {
             .await
             .map_err(|_| SessionError::Closed)
     }
+
+    /// Заменяет учётные данные токенами SSO (например, после нового входа).
+    ///
+    /// # Errors
+    /// Actor завершён.
+    pub async fn set_sso(&self, tokens: Arc<TokenManager>) -> Result<(), SessionError> {
+        self.commands
+            .send(Command::SetSso(tokens))
+            .await
+            .map_err(|_| SessionError::Closed)
+    }
+
+    /// «Выйти»: отключает сессию, забывает учётные данные и отзывает токен
+    /// на шлюзе (не дольше [`LOGOUT_TIMEOUT`]). Секреты профиля в хранилище
+    /// ОС удаляет вызывающий — независимо от итога отзыва.
+    ///
+    /// # Errors
+    /// Actor завершён.
+    pub async fn logout(&self) -> Result<Revocation, SessionError> {
+        self.request(Command::Logout).await
+    }
 }
 
 struct Actor {
     machine: SessionMachine,
     adapter: Arc<dyn GatewayAdapter>,
-    credentials: Option<Credentials>,
+    auth: Auth,
     options: SessionOptions,
     deltas: broadcast::Sender<SessionDelta>,
     progress_tx: mpsc::Sender<Progress>,
@@ -300,7 +367,29 @@ impl Actor {
                     deltas: self.deltas.subscribe(),
                 });
             }
-            Command::SetCredentials(credentials) => self.credentials = credentials,
+            Command::SetCredentials(credentials) => self.auth = Auth::Static(credentials),
+            Command::SetSso(tokens) => self.auth = Auth::Sso(tokens),
+            Command::Logout(reply) => {
+                // Сессия могла быть уже отключена — это не ошибка выхода.
+                if self.apply(SessionEvent::Disconnect).is_ok() {
+                    self.stop_attempt();
+                    self.retry_at = None;
+                }
+                self.auth = Auth::Static(None);
+                let adapter = Arc::clone(&self.adapter);
+                tokio::spawn(async move {
+                    let revocation =
+                        match tokio::time::timeout(LOGOUT_TIMEOUT, adapter.logout()).await {
+                            Ok(Ok(())) => Revocation::Revoked,
+                            Ok(Err(error)) => Revocation::NotRevoked(error),
+                            Err(_) => Revocation::NotRevoked(GatewayError::new(
+                                hrg_core::ErrorCode::NetworkTimeout,
+                                "шлюз не ответил на запрос выхода",
+                            )),
+                        };
+                    let _ = reply.send(revocation);
+                });
+            }
         }
     }
 
@@ -373,7 +462,7 @@ impl Actor {
         tokio::spawn(connection::run(Attempt {
             attempt: self.attempt,
             adapter: Arc::clone(&self.adapter),
-            credentials: self.credentials.clone(),
+            auth: self.auth.clone(),
             progress: self.progress_tx.clone(),
             stop,
         }));
@@ -389,7 +478,7 @@ impl Actor {
     }
 }
 
-async fn wait_until(deadline: Option<Instant>) {
+pub(crate) async fn wait_until(deadline: Option<Instant>) {
     match deadline {
         Some(deadline) => tokio::time::sleep_until(deadline).await,
         None => std::future::pending().await,

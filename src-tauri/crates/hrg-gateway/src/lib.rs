@@ -42,7 +42,7 @@ pub use client_cert::{
     remove_client_certificate,
 };
 pub use error::{FieldError, GatewayError};
-pub use oidc::{OidcLogin, OidcTokens, oidc_parameters};
+pub use oidc::{OidcLogin, OidcRefresher, OidcTokens, oidc_parameters};
 pub use proxy::{ProxyCredentials, ProxyMode};
 pub use rest::RestGateway;
 pub use rustls::pki_types::CertificateDer;
@@ -239,6 +239,19 @@ pub trait GatewayAdapter: Send + Sync + fmt::Debug {
     /// # Errors
     /// Ошибки входа, сеть.
     async fn diagnostics(&self) -> Result<Diagnostics>;
+}
+
+/// Обновление токенов корпоративного SSO по refresh-токену.
+///
+/// Реализация — [`OidcRefresher`]; трейт позволяет сессии не зависеть от IdP.
+#[async_trait]
+pub trait TokenRefresher: Send + Sync + fmt::Debug {
+    /// Новые токены вместо `tokens`.
+    ///
+    /// # Errors
+    /// `AUTH_TOKEN_EXPIRED` — обновить нечем; `AUTH_FAILED` — IdP отклонил
+    /// обновление; сетевые коды — IdP недоступен.
+    async fn refresh(&self, tokens: &OidcTokens) -> Result<OidcTokens>;
 }
 
 /// Новый request ID (UUID v4).
