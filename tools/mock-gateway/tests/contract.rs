@@ -89,6 +89,12 @@ struct Client {
 
 impl Client {
     fn new(running: &RunningGateway) -> Self {
+        // В общей сборке workspace reqwest получает `rustls-no-provider` от
+        // hrg-gateway и без установленного провайдера паникует при создании клиента.
+        // ring устарел в rustls 0.23.48, но aws-lc на Windows требует CMake и NASM.
+        #[allow(deprecated)]
+        let provider = tokio_rustls::rustls::crypto::ring::default_provider();
+        let _ = provider.install_default();
         Self {
             http: reqwest::Client::new(),
             base: running.base_url(),

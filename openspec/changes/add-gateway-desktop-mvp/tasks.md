@@ -38,7 +38,7 @@
 ## 5. Сессия, аутентификация и поток событий
 
 - [x] 5.1 Реализовать `GatewayAdapter` и REST/WSS-реализацию (D4); проверить контрактными тестами против mock-шлюза
-- [ ] 5.2 Реализовать TLS через `rustls-platform-verifier`, SPKI pinning и прокси (D5); проверить тестами `TLS_UNTRUSTED`, `TLS_PIN_MISMATCH` и подключения через тестовый прокси
+- [x] 5.2 Реализовать TLS через `rustls-platform-verifier`, SPKI pinning и прокси (D5); проверить тестами `TLS_UNTRUSTED`, `TLS_PIN_MISMATCH` и подключения через тестовый прокси
 - [ ] 5.3 Реализовать корпоративный SSO: OIDC discovery, Auth Code + PKCE через браузер по умолчанию, loopback-redirect, проверка `iss`/`aud`/`nonce`/JWKS, параметры IdP из capabilities шлюза или политики; проверить интеграционными тестами с mock-IdP (включая `AUTH_ISSUER_MISMATCH`) и ручным входом через IdP пилота
 - [ ] 5.4 Реализовать дополнительные методы входа: токен и mTLS (PKCS#12 и хранилище сертификатов Windows CurrentUser\My, включая смарт-карты); проверить интеграционными тестами с mock-шлюзом
 - [ ] 5.5 Реализовать actor сессии с машиной состояний (spec `gateway-session`), снимками с ревизией и дельтами (D2); проверить unit-тестами всех переходов

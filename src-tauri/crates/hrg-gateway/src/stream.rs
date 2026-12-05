@@ -24,7 +24,8 @@ use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 use url::{Host, Url};
 
-use crate::error::{classify, describe};
+use crate::error::classify;
+use crate::proxy::{self, Route};
 use crate::rest::{API_VERSION, REQUEST_ID};
 use crate::types::{StreamMessage, TopicCursor};
 use crate::{EventStream, GatewayConfig, GatewayError, Result, SubscribeOutcome, new_request_id};
@@ -72,6 +73,7 @@ impl WsEventStream {
     pub(crate) async fn open(
         config: &GatewayConfig,
         tls: &Arc<rustls::ClientConfig>,
+        route: &Route,
         mut url: Url,
         token: Option<&SecretString>,
         api_version: Option<&str>,
@@ -91,7 +93,13 @@ impl WsEventStream {
             .port_or_known_default()
             .ok_or_else(|| fail(ErrorCode::ValidationFailed, format!("нет порта: {url}")))?;
 
-        let tcp = tokio::time::timeout(config.connect_timeout, connect_tcp(&host, port))
+        let connect = async {
+            match route {
+                Route::Direct => connect_tcp(&host, port).await,
+                Route::Proxy(endpoint) => proxy::tunnel(endpoint, &host, port).await,
+            }
+        };
+        let tcp = tokio::time::timeout(config.connect_timeout, connect)
             .await
             .map_err(|_| {
                 fail(
@@ -111,10 +119,7 @@ impl WsEventStream {
             let stream = tokio::time::timeout(config.connect_timeout, connect)
                 .await
                 .map_err(|_| fail(ErrorCode::NetworkTimeout, "таймаут TLS".to_owned()))?
-                .map_err(|e| {
-                    let code = classify(&e).unwrap_or(ErrorCode::ConnectionLost);
-                    fail(code, describe(&e))
-                })?;
+                .map_err(|e| GatewayError::transport(&e, ErrorCode::ConnectionLost, &request_id))?;
             Box::new(stream)
         } else {
             Box::new(tcp)
@@ -279,7 +284,7 @@ impl EventStream for WsEventStream {
     }
 }
 
-async fn connect_tcp(host: &Host<String>, port: u16) -> Result<TcpStream> {
+pub(crate) async fn connect_tcp(host: &Host<String>, port: u16) -> Result<TcpStream> {
     let addrs: Vec<SocketAddr> = match host {
         Host::Domain(domain) => tokio::net::lookup_host((domain.as_str(), port))
             .await
@@ -318,9 +323,6 @@ fn ws_error(error: WsError, request_id: &str) -> GatewayError {
         WsError::ConnectionClosed | WsError::AlreadyClosed => {
             GatewayError::new(ErrorCode::ConnectionLost, "поток закрыт").with_request_id(request_id)
         }
-        other => {
-            let code = classify(&other).unwrap_or(ErrorCode::ConnectionLost);
-            GatewayError::new(code, describe(&other)).with_request_id(request_id)
-        }
+        other => GatewayError::transport(&other, ErrorCode::ConnectionLost, request_id),
     }
 }

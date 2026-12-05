@@ -6,11 +6,14 @@
 //! `contracts/gateway.asyncapi.yaml`. При утверждении gRPC добавляется ещё
 //! одна реализация трейта без изменения UI.
 //!
-//! Вне этого модуля (задачи 5.2–5.9): SPKI pinning и прокси, SSO и mTLS,
-//! машина состояний сессии, heartbeat и переподключение, обновление токена,
-//! дедупликация событий и буфер.
+//! TLS (системные корни, SPKI pinning) и прокси (системный с PAC/WPAD или
+//! явный) — design.md D5, модули `tls` и `proxy`.
+//!
+//! Вне этого модуля (задачи 5.3–5.9): SSO и mTLS, машина состояний сессии,
+//! heartbeat и переподключение, обновление токена, дедупликация событий и буфер.
 
-#![forbid(unsafe_code)]
+// `unsafe` разрешён только в `proxy::winhttp` (FFI WinHTTP).
+#![deny(unsafe_code)]
 
 use std::fmt;
 use std::time::Duration;
@@ -19,6 +22,7 @@ use async_trait::async_trait;
 use url::Url;
 
 mod error;
+mod proxy;
 mod rest;
 mod stream;
 mod tls;
@@ -28,8 +32,10 @@ pub mod types;
 mod contract;
 
 pub use error::{FieldError, GatewayError};
+pub use proxy::{ProxyCredentials, ProxyMode};
 pub use rest::RestGateway;
 pub use rustls::pki_types::CertificateDer;
+pub use tls::{CertificateInfo, SpkiPin};
 pub use types::*;
 
 /// Результат операций адаптера.
@@ -59,10 +65,15 @@ pub struct GatewayConfig {
     pub request_timeout: Duration,
     /// Дополнительные доверенные корневые сертификаты (поверх системных).
     pub extra_roots: Vec<CertificateDer<'static>>,
+    /// Закреплённые ключи (SPKI SHA-256); пусто — без pinning. Ключ любого
+    /// звена проверенной цепочки должен совпасть хотя бы с одним пином.
+    pub pins: Vec<SpkiPin>,
+    /// Прокси; по умолчанию — системные настройки.
+    pub proxy: ProxyMode,
 }
 
 impl GatewayConfig {
-    /// Параметры с таймаутами по умолчанию и системными корнями.
+    /// Параметры с таймаутами по умолчанию, системными корнями и системным прокси.
     #[must_use]
     pub fn new(base_url: Url, client_version: impl Into<String>) -> Self {
         Self {
@@ -71,6 +82,8 @@ impl GatewayConfig {
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
             request_timeout: DEFAULT_REQUEST_TIMEOUT,
             extra_roots: Vec::new(),
+            pins: Vec::new(),
+            proxy: ProxyMode::default(),
         }
     }
 }

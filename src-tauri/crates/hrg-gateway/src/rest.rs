@@ -10,7 +10,8 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use url::Url;
 
-use crate::error::{classify, describe};
+use crate::error::describe;
+use crate::proxy::{self, Route};
 use crate::stream::WsEventStream;
 use crate::types::{
     Capabilities, CommandCatalog, Credentials, CurrentUser, Diagnostics, ExecuteCommand, Execution,
@@ -35,7 +36,9 @@ struct State {
 #[derive(Debug)]
 pub struct RestGateway {
     config: GatewayConfig,
-    http: reqwest::Client,
+    /// Маршрут до шлюза и HTTP-клиент; определяются при первом обращении
+    /// (системный прокси может требовать PAC/WPAD).
+    transport: tokio::sync::OnceCell<(Route, reqwest::Client)>,
     tls: Arc<rustls::ClientConfig>,
     state: Mutex<State>,
 }
@@ -64,7 +67,8 @@ impl RestGateway {
     /// Создаёт адаптер.
     ///
     /// # Errors
-    /// `VALIDATION_FAILED` — URL не `http(s)`; `INTERNAL` — не собрана конфигурация TLS.
+    /// `VALIDATION_FAILED` — URL не `http(s)` или явный прокси задан неверно;
+    /// `INTERNAL` — не собрана конфигурация TLS.
     pub fn new(config: GatewayConfig) -> Result<Self> {
         let url = &config.base_url;
         if !matches!(url.scheme(), "http" | "https") || url.cannot_be_a_base() {
@@ -73,21 +77,46 @@ impl RestGateway {
                 format!("адрес шлюза должен быть http(s): {url}"),
             ));
         }
-        let tls = tls::client_config(&config.extra_roots)?;
-        let http = reqwest::Client::builder()
-            .tls_backend_preconfigured((*tls).clone())
-            .connect_timeout(config.connect_timeout)
-            .timeout(config.request_timeout)
-            // Прокси (системный и явный) — задача 5.2; WSS тоже идёт напрямую.
-            .no_proxy()
-            .user_agent(format!("{CLIENT_NAME}/{}", config.client_version))
-            .build()
-            .map_err(|e| GatewayError::new(ErrorCode::Internal, describe(&e)))?;
+        config.proxy.validate()?;
+        let tls = tls::client_config(&config.extra_roots, &config.pins)?;
         Ok(Self {
             config,
-            http,
+            transport: tokio::sync::OnceCell::new(),
             tls,
             state: Mutex::new(State::default()),
+        })
+    }
+
+    /// Маршрут и HTTP-клиент (определяются один раз).
+    async fn transport(&self) -> Result<&(Route, reqwest::Client)> {
+        self.transport
+            .get_or_try_init(|| async {
+                let route = proxy::resolve(&self.config).await?;
+                let mut builder = reqwest::Client::builder()
+                    .tls_backend_preconfigured((*self.tls).clone())
+                    .connect_timeout(self.config.connect_timeout)
+                    .timeout(self.config.request_timeout)
+                    .user_agent(format!("{CLIENT_NAME}/{}", self.config.client_version));
+                builder = match &route {
+                    Route::Direct => builder.no_proxy(),
+                    Route::Proxy(endpoint) => builder.proxy(endpoint.reqwest_proxy()?),
+                };
+                let http = builder
+                    .build()
+                    .map_err(|e| GatewayError::new(ErrorCode::Internal, describe(&e)))?;
+                Ok((route, http))
+            })
+            .await
+    }
+
+    /// Прокси, через который идут соединения; `None` — напрямую.
+    ///
+    /// # Errors
+    /// Не удалось определить системный прокси.
+    pub async fn proxy_url(&self) -> Result<Option<Url>> {
+        Ok(match &self.transport().await?.0 {
+            Route::Direct => None,
+            Route::Proxy(endpoint) => Some(endpoint.url().clone()),
         })
     }
 
@@ -122,8 +151,12 @@ impl RestGateway {
             (state.token.clone(), state.api_version.clone())
         };
         let request_id = call.request_id;
-        let mut request = self
-            .http
+        let (route, http) = self
+            .transport()
+            .await
+            .map_err(|e| e.with_request_id(request_id))?;
+        let via_proxy = matches!(route, Route::Proxy(_));
+        let mut request = http
             .request(call.method, call.url)
             .header(REQUEST_ID, request_id);
         if let Some(token) = &token {
@@ -141,7 +174,7 @@ impl RestGateway {
         let response = request
             .send()
             .await
-            .map_err(|e| transport(&e, request_id))?;
+            .map_err(|e| transport(&e, request_id, via_proxy))?;
         let status = response.status();
         let retry_after = response
             .headers()
@@ -151,7 +184,7 @@ impl RestGateway {
         let body = response
             .bytes()
             .await
-            .map_err(|e| transport(&e, request_id))?;
+            .map_err(|e| transport(&e, request_id, false))?;
         if status.is_success() {
             Ok(body.to_vec())
         } else {
@@ -188,17 +221,27 @@ fn parse<T: DeserializeOwned>(body: &[u8], request_id: &str) -> Result<T> {
     })
 }
 
-fn transport(error: &reqwest::Error, request_id: &str) -> GatewayError {
-    let code = if error.is_timeout() {
-        ErrorCode::NetworkTimeout
+/// Сбой транспорта. Через прокси недоступность сети означает недоступность
+/// самого прокси (имя шлюза разрешает прокси) — `PROXY_FAILED`.
+fn transport(error: &reqwest::Error, request_id: &str, via_proxy: bool) -> GatewayError {
+    let fallback = if error.is_connect() {
+        ErrorCode::NetworkUnreachable
     } else {
-        classify(error).unwrap_or(if error.is_connect() {
-            ErrorCode::NetworkUnreachable
-        } else {
-            ErrorCode::ConnectionLost
-        })
+        ErrorCode::ConnectionLost
     };
-    GatewayError::new(code, describe(error)).with_request_id(request_id)
+    let mut result = GatewayError::transport(error, fallback, request_id);
+    if error.is_timeout() {
+        result.code = ErrorCode::NetworkTimeout;
+    } else if via_proxy
+        && error.is_connect()
+        && matches!(
+            result.code,
+            ErrorCode::NetworkUnreachable | ErrorCode::NetworkDns
+        )
+    {
+        result.code = ErrorCode::ProxyFailed;
+    }
+    result
 }
 
 #[async_trait]
@@ -300,9 +343,11 @@ impl GatewayAdapter for RestGateway {
             let state = self.state();
             (state.token.clone(), state.api_version.clone())
         };
+        let (route, _) = self.transport().await?;
         let mut stream = WsEventStream::open(
             &self.config,
             &self.tls,
+            route,
             self.endpoint(&["v1", "stream"]),
             token.as_ref(),
             version.as_deref(),

@@ -1600,11 +1600,16 @@ name = "hrg-gateway"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "base64 0.22.1",
  "futures-util",
  "hrg-core",
+ "http",
+ "hyper-util",
  "jsonschema",
  "mock-gateway",
+ "percent-encoding",
  "reqwest",
+ "ring",
  "rustls",
  "rustls-platform-verifier",
  "secrecy",
@@ -1617,6 +1622,8 @@ dependencies = [
  "tokio-tungstenite 0.30.0",
  "url",
  "uuid",
+ "windows-sys 0.61.2",
+ "x509-parser",
 ]
 
 [[package]]

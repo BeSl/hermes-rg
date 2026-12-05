@@ -9,29 +9,41 @@ publish.workspace = true
 
 [dependencies]
 async-trait = "0.1.92"
+base64 = "0.22.1"
 futures-util = { version = "0.3.34", default-features = false, features = ["std", "sink"] }
 hrg-core.workspace = true
+http = "1.6.0"
+# Разбор переменных окружения прокси (HTTP(S)_PROXY, ALL_PROXY, NO_PROXY) — тот же
+# разборщик, что у reqwest, без системной части (WinHTTP вызывается напрямую).
+hyper-util = { version = "0.1.21", default-features = false, features = ["client-proxy"] }
 # Без TLS по умолчанию: готовая конфигурация rustls с провайдером ring передаётся
 # через `tls_backend_preconfigured` (aws-lc на Windows требует CMake и NASM).
+percent-encoding = "2.3.2"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls-no-provider"] }
+ring = "0.17.14"
 rustls = { version = "0.23.48", default-features = false, features = ["logging", "ring", "std", "tls12"] }
 rustls-platform-verifier = "0.7.1"
 secrecy = "0.10.3"
 serde.workspace = true
 serde_json.workspace = true
 thiserror = "2.0.21"
-tokio = { version = "1.54.1", features = ["net", "time"] }
+tokio = { version = "1.54.1", features = ["io-util", "net", "rt", "sync", "time"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["logging", "ring", "tls12"] }
 # Только рукопожатие: TCP и TLS для WSS открывает сам адаптер (общая конфигурация rustls).
 tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
 url = "2.5.9"
 uuid = { version = "1.29.3", features = ["v4"] }
+x509-parser = "0.18.1"
+
+[target.'cfg(windows)'.dependencies]
+# Системный прокси: настройки пользователя, PAC и WPAD (WinHTTP).
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Networking_WinHttp"] }
 
 [dev-dependencies]
 jsonschema = { version = "0.64.1", default-features = false }
 mock-gateway = { path = "../../../tools/mock-gateway" }
 serde_norway = "0.9.42"
-tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread"] }
+tokio = { version = "1.54.1", features = ["io-util", "macros", "rt-multi-thread"] }
 
 [lints]
 workspace = true

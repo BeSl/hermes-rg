@@ -10,6 +10,8 @@ use std::io;
 use hrg_core::ErrorCode;
 use serde::{Deserialize, Serialize};
 
+use crate::tls::{CertificateInfo, CertificateRejected};
+
 /// Ошибка поля из `ValidationProblem`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FieldError {
@@ -35,6 +37,8 @@ pub struct GatewayError {
     pub retry_after: Option<u64>,
     /// Ошибки полей (`VALIDATION_FAILED`).
     pub fields: Vec<FieldError>,
+    /// Сертификат шлюза при `TLS_UNTRUSTED` и `TLS_PIN_MISMATCH`.
+    pub certificate: Option<Box<CertificateInfo>>,
 }
 
 impl GatewayError {
@@ -48,7 +52,21 @@ impl GatewayError {
             status: None,
             retry_after: None,
             fields: Vec::new(),
+            certificate: None,
         }
+    }
+
+    /// Ошибка транспорта: код по цепочке причин (или `fallback`) и сведения о
+    /// сертификате, если в нём отказано.
+    pub(crate) fn transport(
+        error: &(dyn StdError + 'static),
+        fallback: ErrorCode,
+        request_id: &str,
+    ) -> Self {
+        let mut result = Self::new(classify(error).unwrap_or(fallback), describe(error))
+            .with_request_id(request_id);
+        result.certificate = certificate(error).map(Box::new);
+        result
     }
 
     /// Добавляет request ID.
@@ -150,6 +168,9 @@ pub(crate) fn classify(error: &(dyn StdError + 'static)) -> Option<ErrorCode> {
 
 fn classify_one(error: &(dyn StdError + 'static)) -> Option<ErrorCode> {
     if let Some(e) = error.downcast_ref::<rustls::Error>() {
+        if let Some(rejected) = CertificateRejected::find(e) {
+            return Some(rejected.code);
+        }
         return Some(match e {
             rustls::Error::InvalidCertificate(_)
             | rustls::Error::NoCertificatesPresented
@@ -175,11 +196,33 @@ fn classify_one(error: &(dyn StdError + 'static)) -> Option<ErrorCode> {
             _ => None,
         };
     }
-    // hyper-util не экспортирует тип ошибки резолвера, только текст.
-    error
-        .to_string()
-        .starts_with("dns error")
-        .then_some(ErrorCode::NetworkDns)
+    // hyper-util не экспортирует типы ошибок резолвера и туннеля, только текст.
+    let text = error.to_string();
+    if text.starts_with("dns error") {
+        return Some(ErrorCode::NetworkDns);
+    }
+    text.starts_with("tunnel error")
+        .then_some(ErrorCode::ProxyFailed)
+}
+
+/// Сертификат, в котором отказала проверка (из цепочки причин).
+pub(crate) fn certificate(error: &(dyn StdError + 'static)) -> Option<CertificateInfo> {
+    let mut current = Some(error);
+    while let Some(e) = current {
+        if let Some(rejected) = e
+            .downcast_ref::<rustls::Error>()
+            .and_then(CertificateRejected::find)
+        {
+            return rejected.certificate.clone();
+        }
+        if let Some(inner) = e.downcast_ref::<io::Error>().and_then(io::Error::get_ref)
+            && let Some(found) = certificate(inner)
+        {
+            return Some(found);
+        }
+        current = e.source();
+    }
+    None
 }
 
 /// Текст ошибки со всей цепочкой причин.
