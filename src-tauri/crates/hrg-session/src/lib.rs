@@ -35,6 +35,7 @@
 mod backoff;
 mod connection;
 pub mod feed;
+pub mod filter;
 mod tokens;
 
 use std::collections::BTreeSet;
@@ -55,6 +56,7 @@ pub use feed::{
     FEED_BATCH_MAX, FEED_CAPACITY, FEED_FLUSH_INTERVAL, FEED_PAGE_MAX, FeedBatch, FeedEntry,
     FeedItem, FeedPage, FeedSink, FeedStats,
 };
+pub use filter::FeedFilter;
 pub use tokens::{REFRESH_MARGIN, REFRESH_RETRY, TokenManager};
 
 use connection::{Attempt, Auth, Progress, Step};
@@ -246,6 +248,19 @@ impl SessionHandle {
     #[must_use]
     pub fn feed_page(&self, from_id: u64, limit: usize) -> FeedPage {
         self.feed.feed().page(from_id, limit)
+    }
+
+    /// `id` записей буфера ленты, подходящих под фильтр, по порядку. Сами
+    /// записи UI читает через [`SessionHandle::feed_entries`] — только видимое окно.
+    #[must_use]
+    pub fn feed_query(&self, filter: &FeedFilter) -> Vec<u64> {
+        self.feed.feed().query(filter)
+    }
+
+    /// Записи ленты с данными `id` в порядке запроса; вытесненные пропускаются.
+    #[must_use]
+    pub fn feed_entries(&self, ids: &[u64]) -> Vec<FeedEntry> {
+        self.feed.feed().entries_by_id(ids)
     }
 
     /// Счётчики ленты.

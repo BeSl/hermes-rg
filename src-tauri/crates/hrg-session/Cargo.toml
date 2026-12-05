@@ -13,13 +13,14 @@ fastrand = "2.5.0"
 hrg-gateway = { path = "../hrg-gateway" }
 hrg-redact.workspace = true
 serde.workspace = true
+serde_json.workspace = true
+time = { version = "0.3.55", features = ["parsing"] }
 tokio = { version = "1.54.1", features = ["macros", "rt", "sync", "time"] }
 
 [dev-dependencies]
 async-trait = "0.1.92"
 mock-gateway = { path = "../../../tools/mock-gateway" }
 secrecy = "0.10.3"
-serde_json.workspace = true
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "time", "test-util"] }
 url = "2.5.9"
 

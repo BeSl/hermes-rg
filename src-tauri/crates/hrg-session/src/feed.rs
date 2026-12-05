@@ -32,6 +32,8 @@ use hrg_redact::Redactor;
 use serde::Serialize;
 use tokio::sync::watch;
 
+use crate::filter::{FeedFilter, SearchIndex};
+
 /// Сколько последних записей хранит лента сессии.
 pub const FEED_CAPACITY: usize = 100_000;
 /// Наибольший размер пачки для UI.
@@ -104,6 +106,8 @@ pub struct FeedPage {
 pub struct Feed {
     capacity: usize,
     entries: VecDeque<FeedEntry>,
+    /// Данные для фильтра; `index[i]` относится к `entries[i]`.
+    index: VecDeque<SearchIndex>,
     pending: Vec<FeedEntry>,
     next_id: u64,
     /// Тема → последний полученный (или пропущенный) `sequence`.
@@ -127,6 +131,7 @@ impl Feed {
         Self {
             capacity: capacity.max(1),
             entries: VecDeque::new(),
+            index: VecDeque::new(),
             pending: Vec::new(),
             next_id: 1,
             cursors: HashMap::new(),
@@ -258,12 +263,45 @@ impl Feed {
             item,
         };
         self.next_id += 1;
+        self.index.push_back(SearchIndex::of(&entry.item));
         self.pending.push(entry.clone());
         self.entries.push_back(entry);
         while self.entries.len() > self.capacity {
             self.entries.pop_front();
+            self.index.pop_front();
             self.stats.evicted += 1;
         }
+    }
+
+    /// `id` записей буфера, подходящих под фильтр, по порядку.
+    #[must_use]
+    pub fn query(&self, filter: &FeedFilter) -> Vec<u64> {
+        if filter.is_empty() {
+            return self.entries.iter().map(|e| e.id).collect();
+        }
+        let matcher = filter.matcher();
+        self.entries
+            .iter()
+            .zip(&self.index)
+            .filter(|(entry, index)| matcher.matches(&entry.item, index))
+            .map(|(entry, _)| entry.id)
+            .collect()
+    }
+
+    /// Записи с данными `id` в порядке запроса (не больше [`FEED_PAGE_MAX`]);
+    /// вытесненные и несуществующие пропускаются.
+    #[must_use]
+    pub fn entries_by_id(&self, ids: &[u64]) -> Vec<FeedEntry> {
+        let Some(oldest) = self.entries.front().map(|e| e.id) else {
+            return Vec::new();
+        };
+        ids.iter()
+            .take(FEED_PAGE_MAX)
+            .filter_map(|&id| {
+                let offset = usize::try_from(id.checked_sub(oldest)?).ok()?;
+                self.entries.get(offset).cloned()
+            })
+            .collect()
     }
 
     /// Записей, ещё не отданных пачкой.
